@@ -277,6 +277,25 @@ namespace ProcBell
                 Alarms[i].Normalize();
             }
         }
+        public void RelinkSound(SoundItem sound, string path)
+        {
+            string oldPath = sound.FilePath;
+            foreach (AlarmItem alarm in Alarms)
+            {
+                if (!string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(alarm.SoundValue, oldPath, StringComparison.OrdinalIgnoreCase))
+                    alarm.SoundValue = path;
+            }
+
+            if (RegisteredSounds.Any(s => s != sound && string.Equals(s.FilePath, path, StringComparison.OrdinalIgnoreCase)))
+                RegisteredSounds.Remove(sound);
+            else
+            {
+                if (sound.Name == Path.GetFileNameWithoutExtension(oldPath))
+                    sound.Name = Path.GetFileNameWithoutExtension(path);
+                sound.FilePath = path;
+            }
+        }
     }
 
     public class SoundItem
@@ -492,6 +511,13 @@ namespace ProcBell
 
     internal static class SoundHelper
     {
+        public const string FileFilter = "音声ファイル (*.wav;*.mp3)|*.wav;*.mp3|WAV (*.wav)|*.wav|MP3 (*.mp3)|*.mp3";
+
+        public static bool IsMissing(string type, string path)
+        {
+            return !string.Equals(type, "Preset", StringComparison.OrdinalIgnoreCase) && !File.Exists(path);
+        }
+
         private static AudioPlayback _previewPlayer;
         private static Action _previewStopped;
 
@@ -560,7 +586,7 @@ namespace ProcBell
             {
                 StopPreview();
                 MessageBox.Show(
-                    "指定された音声ファイルが見つかりません。",
+                    "音源が見つかりません",
                     ConfigStore.AppName,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
@@ -996,11 +1022,26 @@ namespace ProcBell
             SaveAndRefresh();
         }
 
+        private void RelinkSound(SoundItem sound)
+        {
+            SoundHelper.StopPreview();
+            using (OpenFileDialog dialog = new OpenFileDialog
+            {
+                Filter = SoundHelper.FileFilter,
+                Title = sound.Name + " を使うすべてのアラームの音声ファイルを再設定"
+            })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                _config.RelinkSound(sound, dialog.FileName);
+                SaveAndRefresh();
+            }
+        }
+
         private void AddRegisteredWav()
         {
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
-                ofd.Filter = "音声ファイル (*.wav;*.mp3)|*.wav;*.mp3|WAV (*.wav)|*.wav|MP3 (*.mp3)|*.mp3";
+                ofd.Filter = SoundHelper.FileFilter;
                 ofd.Title = "登録する音声ファイルを選択";
                 ofd.Multiselect = true;
                 if (ofd.ShowDialog(this) == DialogResult.OK)
@@ -1050,6 +1091,7 @@ namespace ProcBell
         private readonly DateTime _startedAt;
         private readonly string _timeText;
         private readonly string _titleText;
+        private readonly bool _missingSound;
         private bool _hovered;
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1133,9 +1175,8 @@ namespace ProcBell
             }
 
             bool playedFile = false;
-            if (!isPreset &&
-                !string.IsNullOrEmpty(alarm.SoundValue) &&
-                File.Exists(alarm.SoundValue))
+            _missingSound = SoundHelper.IsMissing(alarm.SoundType, alarm.SoundValue);
+            if (!isPreset && !_missingSound)
             {
                 try
                 {
@@ -1233,9 +1274,9 @@ namespace ProcBell
                 new Rectangle((int)(72 * sx), (int)(12 * sy), (int)(92 * sx), (int)(34 * sy)),
                 p.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            TextRenderer.DrawText(g, "クリックで閉じる", Small,
+            TextRenderer.DrawText(g, _missingSound ? "音源が見つかりません" : "クリックで閉じる", Small,
                 new Rectangle((int)(164 * sx), (int)(16 * sy), (int)(142 * sx), (int)(26 * sy)),
-                p.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+                _missingSound ? p.Warning : p.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
 
             TextRenderer.DrawText(g, _titleText, Body,
                 new Rectangle((int)(72 * sx), (int)(46 * sy), (int)(246 * sx), (int)(28 * sy)),

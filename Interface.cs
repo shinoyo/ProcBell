@@ -18,6 +18,7 @@ namespace ProcBell
         public Color Border;
         public Color Ink;
         public Color Muted;
+        public Color Warning;
         public Color Accent;
         public Color AccentHover;
         public Color AccentText;
@@ -40,6 +41,7 @@ namespace ProcBell
             Border = Color.FromArgb(226, 232, 240),
             Ink = Color.FromArgb(24, 41, 58),
             Muted = Color.FromArgb(91, 112, 131),
+            Warning = Color.FromArgb(174, 59, 22),
             Accent = Color.FromArgb(0, 118, 112),
             AccentHover = Color.FromArgb(0, 95, 90),
             AccentText = Color.FromArgb(0, 112, 108),
@@ -60,6 +62,7 @@ namespace ProcBell
             Border = Color.FromArgb(48, 57, 70),
             Ink = Color.FromArgb(237, 242, 247),
             Muted = Color.FromArgb(154, 167, 184),
+            Warning = Color.FromArgb(255, 166, 128),
             Accent = Color.FromArgb(17, 134, 127),
             AccentHover = Color.FromArgb(22, 158, 150),
             AccentText = Color.FromArgb(77, 212, 200),
@@ -424,6 +427,8 @@ namespace ProcBell
         private readonly System.Windows.Forms.Timer _appStatusTimer = new System.Windows.Forms.Timer();
         private readonly System.Collections.Generic.List<Action<System.Collections.Generic.HashSet<string>>> _appStatusUpdaters =
             new System.Collections.Generic.List<Action<System.Collections.Generic.HashSet<string>>>();
+        private readonly System.Collections.Generic.List<Action> _soundStatusUpdaters =
+            new System.Collections.Generic.List<Action>();
         private int _section;
 
         public SettingsForm(AppConfig config, Icon appIcon, Action onSave, Action onExit = null, Func<bool> isPaused = null) : base("ProcBell", 792, 520)
@@ -434,6 +439,10 @@ namespace ProcBell
             _isPaused = isPaused;
             Theme.Mode = _config.ThemeMode;
             Icon = appIcon;
+            Activated += delegate
+            {
+                foreach (Action update in _soundStatusUpdaters) update();
+            };
             StartPosition = FormStartPosition.CenterScreen;
 
             // Left sidebar
@@ -702,6 +711,7 @@ namespace ProcBell
 
             _appStatusTimer.Stop();
             _appStatusUpdaters.Clear();
+            _soundStatusUpdaters.Clear();
 
             _page.SuspendLayout();
             while (_page.Controls.Count > 0) _page.Controls[0].Dispose();
@@ -776,8 +786,9 @@ namespace ProcBell
                 Caption(row, alarm.GetDaysText() + "　" + target, 108, 13, 214, 26, Body);
                 string soundInfo = SoundHelper.GetDisplayLabel(_config, alarm.SoundType, alarm.SoundValue);
                 if (alarm.Volume >= 0) soundInfo += " (" + alarm.Volume + "%)";
-                Caption(row, soundInfo + (string.IsNullOrWhiteSpace(alarm.Label) ? "" : "　" + alarm.Label),
+                Label info = Caption(row, soundInfo + (string.IsNullOrWhiteSpace(alarm.Label) ? "" : "　" + alarm.Label),
                     108, 41, 214, 24, Small, Pal.Muted);
+                TrackSound(info, alarm.SoundType, alarm.SoundValue);
 
                 ToggleSwitch(row, 328, 24, alarm.Enabled, clock.Text + " のアラーム", delegate(bool on)
                 {
@@ -873,6 +884,21 @@ namespace ProcBell
             }
         }
 
+        private void TrackSound(Label label, string type, string path, Button preview = null)
+        {
+            string text = label.Text;
+            Color color = label.ForeColor;
+            Action update = delegate
+            {
+                bool missing = SoundHelper.IsMissing(type, path);
+                label.Text = missing ? "音源が見つかりません" : text;
+                label.ForeColor = missing ? Pal.Warning : color;
+                if (preview != null) preview.Visible = !missing;
+            };
+            _soundStatusUpdaters.Add(update);
+            update();
+        }
+
         private void Sounds(Panel content, Panel list)
         {
             ThemePalette p = Pal;
@@ -926,9 +952,11 @@ namespace ProcBell
             {
                 Panel row = new Panel { Bounds = new Rectangle(2, rowY, 518, 64), BackColor = p.Bg };
                 row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
-                Caption(row, sound.Name, 4, 6, 326, 24, Body);
-                Caption(row, sound.FilePath, 4, 32, 326, 24, Small, p.Muted);
-                PreviewButton(row, 342, 14, 88, done => SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume, done));
+                Label name = Caption(row, sound.Name, 4, 6, 248, 24, Body);
+                Caption(row, sound.FilePath, 4, 32, 248, 24, Small, p.Muted);
+                Button preview = PreviewButton(row, 262, 14, 84, done => SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume, done));
+                TrackSound(name, "Wav", sound.FilePath, preview);
+                ActionButton(row, "再設定", 354, 14, 76, delegate { RelinkSound(sound); });
                 ActionButton(row, "削除", 438, 14, 80, delegate
                 {
                     if (!Confirm(sound.Name + " を削除しますか？\nこの音を使っているアラームは「デフォルト」に戻ります。")) return;
@@ -1546,11 +1574,20 @@ namespace ProcBell
             bool useGlobal = alarm.Volume < 0;
             Func<int> effectiveVolume = delegate { return useGlobal ? config.Volume : customVolume; };
 
-            PreviewButton(this, 120, 336, 98, done => SoundHelper.TestSound(type(), value(), effectiveVolume(), done));
-            sound.SelectedIndexChanged += delegate { SoundHelper.StopPreview(); };
+            Button preview = PreviewButton(this, 120, 336, 98, done => SoundHelper.TestSound(type(), value(), effectiveVolume(), done));
+            Label warning = Caption(this, "音源が見つかりません", 120, 336, 186, 36, Small, p.Warning);
+            Action checkSound = delegate
+            {
+                bool missing = SoundHelper.IsMissing(type(), value());
+                warning.Visible = missing;
+                preview.Visible = !missing;
+            };
+            checkSound();
+            Activated += delegate { checkSound(); };
+            sound.SelectedIndexChanged += delegate { SoundHelper.StopPreview(); checkSound(); };
             ActionButton(this, "音声ファイルを選択", 312, 336, 150, delegate
             {
-                using (OpenFileDialog dialog = new OpenFileDialog { Filter = "音声ファイル (*.wav;*.mp3)|*.wav;*.mp3|WAV (*.wav)|*.wav|MP3 (*.mp3)|*.mp3" })
+                using (OpenFileDialog dialog = new OpenFileDialog { Filter = SoundHelper.FileFilter })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     string path = dialog.FileName;
