@@ -242,6 +242,8 @@ namespace ProcBell
     [XmlRoot("ProcBellConfig")]
     public class AppConfig
     {
+        public const int DefaultVolume = 50;
+
         public List<string> RegisteredApps { get; set; }
         public List<SoundItem> RegisteredSounds { get; set; }
         public List<AlarmItem> Alarms { get; set; }
@@ -254,7 +256,7 @@ namespace ProcBell
             RegisteredSounds = new List<SoundItem>();
             Alarms = new List<AlarmItem>();
             ThemeMode = "System";
-            Volume = 100;
+            Volume = DefaultVolume;
         }
 
         public void Normalize()
@@ -351,7 +353,7 @@ namespace ProcBell
         public int GetEffectiveVolume(AppConfig config)
         {
             if (Volume >= 0 && Volume <= 100) return Volume;
-            return config != null ? config.Volume : 100;
+            return config != null ? config.Volume : AppConfig.DefaultVolume;
         }
 
         public string GetDaysText()
@@ -1070,7 +1072,7 @@ namespace ProcBell
             }
         }
 
-        public AlertForm(AlarmItem alarm, Icon appIcon, int volumePercent = 100) : base("ProcBell", 336, 88)
+        public AlertForm(AlarmItem alarm, Icon appIcon, int volumePercent = AppConfig.DefaultVolume) : base("ProcBell", 336, 88)
         {
             Icon = appIcon;
             FormBorderStyle = FormBorderStyle.None;
