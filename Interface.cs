@@ -386,6 +386,7 @@ namespace ProcBell
     {
         private readonly AppConfig _config;
         private readonly Action _onSave;
+        private readonly Action _onExit;
         private readonly Panel _sidebar = new Panel();
         private readonly Panel _divider = new Panel();
         private readonly Panel _page = new Panel();
@@ -393,13 +394,15 @@ namespace ProcBell
         private readonly Label _brandTitle = new Label();
         private readonly Label _sidebarStatus = new Label();
         private readonly FlatBtn _hideButton = new FlatBtn();
+        private readonly FlatBtn _exitButton = new FlatBtn();
         private readonly Button[] _tabs = new Button[4];
         private int _section;
 
-        public SettingsForm(AppConfig config, Icon appIcon, Action onSave) : base("ProcBell", 792, 520)
+        public SettingsForm(AppConfig config, Icon appIcon, Action onSave, Action onExit = null) : base("ProcBell", 792, 520)
         {
             _config = config;
             _onSave = onSave;
+            _onExit = onExit;
             Theme.Mode = _config.ThemeMode;
             Icon = appIcon;
             StartPosition = FormStartPosition.CenterScreen;
@@ -447,7 +450,7 @@ namespace ProcBell
                 _tabs[i] = tab;
             }
 
-            _sidebarStatus.Bounds = new Rectangle(18, 434, 158, 22);
+            _sidebarStatus.Bounds = new Rectangle(18, 394, 158, 22);
             _sidebarStatus.Font = Small;
             _sidebarStatus.TextAlign = ContentAlignment.MiddleLeft;
             _sidebarStatus.BackColor = Color.Transparent;
@@ -455,7 +458,7 @@ namespace ProcBell
             _sidebar.Controls.Add(_sidebarStatus);
 
             _hideButton.Text = "トレイにしまう";
-            _hideButton.Bounds = new Rectangle(12, 464, 168, 38);
+            _hideButton.Bounds = new Rectangle(12, 424, 168, 36);
             _hideButton.Cursor = Cursors.Hand;
             _hideButton.FlatStyle = FlatStyle.Flat;
             _hideButton.FlatAppearance.BorderSize = 0;
@@ -466,6 +469,19 @@ namespace ProcBell
             _hideButton.Paint += PaintHideButton;
             _hideButton.Click += delegate { Close(); };
             _sidebar.Controls.Add(_hideButton);
+
+            _exitButton.Text = "終了";
+            _exitButton.Bounds = new Rectangle(12, 466, 168, 36);
+            _exitButton.Cursor = Cursors.Hand;
+            _exitButton.FlatStyle = FlatStyle.Flat;
+            _exitButton.FlatAppearance.BorderSize = 0;
+            _exitButton.UseVisualStyleBackColor = false;
+            _exitButton.TextAlign = ContentAlignment.MiddleLeft;
+            _exitButton.Padding = new Padding(38, 0, 8, 0);
+            _exitButton.Font = Small;
+            _exitButton.Paint += PaintExitButton;
+            _exitButton.Click += delegate { if (_onExit != null) _onExit(); else Close(); };
+            _sidebar.Controls.Add(_exitButton);
 
             _divider.Bounds = new Rectangle(192, 0, 1, 520);
             Controls.Add(_divider);
@@ -512,15 +528,30 @@ namespace ProcBell
             ThemePalette p = Pal;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.ScaleTransform(_hideButton.Width / 168f, _hideButton.Height / 38f);
+            g.ScaleTransform(_hideButton.Width / 168f, _hideButton.Height / 36f);
             using (Pen pen = new Pen(p.Muted, 1.6f))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
                 pen.LineJoin = LineJoin.Round;
                 // Downward arrow into tray
-                g.DrawLine(pen, 23, 11, 23, 21);
-                g.DrawLines(pen, new[] { new PointF(19.5f, 17.5f), new PointF(23, 21), new PointF(26.5f, 17.5f) });
-                g.DrawLines(pen, new[] { new PointF(16, 21), new PointF(16, 25), new PointF(30, 25), new PointF(30, 21) });
+                g.DrawLine(pen, 23, 10, 23, 20);
+                g.DrawLines(pen, new[] { new PointF(19.5f, 16.5f), new PointF(23, 20), new PointF(26.5f, 16.5f) });
+                g.DrawLines(pen, new[] { new PointF(16, 20), new PointF(16, 24), new PointF(30, 24), new PointF(30, 20) });
+            }
+        }
+
+        private void PaintExitButton(object sender, PaintEventArgs e)
+        {
+            ThemePalette p = Pal;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.ScaleTransform(_exitButton.Width / 168f, _exitButton.Height / 36f);
+            using (Pen pen = new Pen(p.Dot, 1.6f))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                // Power symbol
+                g.DrawArc(pen, 16.5f, 12.5f, 13f, 13f, -55, 290);
+                g.DrawLine(pen, 23, 10, 23, 18);
             }
         }
 
@@ -623,6 +654,12 @@ namespace ProcBell
             _hideButton.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
             _hideButton.Invalidate();
 
+            _exitButton.BackColor = p.Surface;
+            _exitButton.ForeColor = p.Muted;
+            _exitButton.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
+            _exitButton.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
+            _exitButton.Invalidate();
+
             for (int i = 0; i < _tabs.Length; i++)
             {
                 bool active = i == _section;
@@ -676,11 +713,11 @@ namespace ProcBell
         private void Alarms(Panel content, Panel list)
         {
             bool needsApp = _config.RegisteredApps.Count == 0;
-            Caption(content, "アラーム", 28, 22, 140, 38, Heading);
+            Caption(content, "アラーム", 28, 22, 112, 38, Heading);
             Label count = Caption(content, needsApp ? "" :
-                _config.Alarms.Count(a => a.Enabled) + " 件がオン", 150, 26, 220, 32);
-            ActionButton(content, needsApp ? "対象アプリを登録" : "＋  アラームを追加",
-                408, 24, 162, delegate
+                _config.Alarms.Count(a => a.Enabled) + " 件がオン", 148, 26, 240, 32);
+            ActionButton(content, needsApp ? "対象アプリを登録" : "＋  追加",
+                needsApp ? 408 : 458, 24, needsApp ? 162 : 112, delegate
                 {
                     if (needsApp) _tabs[1].PerformClick();
                     else Edit(new AlarmItem());
@@ -771,32 +808,77 @@ namespace ProcBell
 
         private void Sounds(Panel content, Panel list)
         {
+            ThemePalette p = Pal;
             Caption(content, "サウンド", 28, 22, 160, 38, Heading);
             ActionButton(content, "停止", 336, 24, 76, SoundHelper.StopPreview);
             ActionButton(content, "＋  WAV を追加", 420, 24, 150, AddRegisteredWav, true);
 
+            // Section 1: Volume
+            Caption(list, "音量", 2, 2, 200, 26, SubHeading);
+            Panel volCard = new Panel
+            {
+                Bounds = new Rectangle(2, 34, 518, 62),
+                BackColor = p.Surface
+            };
+            Label volPct = Caption(volCard, _config.Volume + "%", 342, 15, 56, 32, BodyBold, p.Ink);
+            volPct.TextAlign = ContentAlignment.MiddleRight;
+            VolumeSlider slider = new VolumeSlider(_config.Volume)
+            {
+                Bounds = new Rectangle(16, 15, 320, 32)
+            };
+            slider.ValueChanged += delegate(int v)
+            {
+                _config.Volume = v;
+                volPct.Text = v + "%";
+            };
+            slider.ValueCommitted += delegate(int v)
+            {
+                _config.Volume = v;
+                if (_onSave != null) _onSave();
+            };
+            volCard.Controls.Add(slider);
+            Button testBtn = ActionButton(volCard, "▶  試聴", 410, 13, 92, delegate
+            {
+                SoundHelper.TestSound("Preset", Chimes.Default, _config.Volume);
+            });
+            testBtn.BackColor = p.Bg;
+            list.Controls.Add(volCard);
+
+            // Divider
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 110, 518, 1), BackColor = p.Border });
+
+            // Section 2: Sound sources
+            Caption(list, "音源", 2, 124, 200, 26, SubHeading);
+
+            int rowY = 156;
             string[] details = { "軽快で短い木の響き" };
             for (int i = 0; i < Chimes.Keys.Length; i++)
             {
                 string key = Chimes.Keys[i];
-                Panel row = Row(list, 62);
-                Caption(row, Chimes.Names[i], 4, 11, 132, 40, BodyBold, Pal.AccentText);
-                Caption(row, details[i], 140, 11, 276, 40);
-                ActionButton(row, "▶  試聴", 426, 13, 94, delegate { SoundHelper.TestSound("Preset", key, _config.Volume); });
+                Panel row = new Panel { Bounds = new Rectangle(2, rowY, 518, 62), BackColor = p.Bg };
+                row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
+                Caption(row, Chimes.Names[i], 4, 11, 132, 40, BodyBold, p.AccentText);
+                Caption(row, details[i], 140, 11, 274, 40);
+                ActionButton(row, "▶  試聴", 424, 13, 94, delegate { SoundHelper.TestSound("Preset", key, _config.Volume); });
+                list.Controls.Add(row);
+                rowY += 62;
             }
 
             foreach (SoundItem sound in _config.RegisteredSounds)
             {
-                Panel row = Row(list, 64);
-                Caption(row, sound.Name, 4, 6, 330, 24, Body);
-                Caption(row, sound.FilePath, 4, 32, 330, 24, Small, Pal.Muted);
-                ActionButton(row, "▶  試聴", 346, 14, 88, delegate { SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume); });
-                ActionButton(row, "削除", 442, 14, 78, delegate
+                Panel row = new Panel { Bounds = new Rectangle(2, rowY, 518, 64), BackColor = p.Bg };
+                row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
+                Caption(row, sound.Name, 4, 6, 326, 24, Body);
+                Caption(row, sound.FilePath, 4, 32, 326, 24, Small, p.Muted);
+                ActionButton(row, "▶  試聴", 342, 14, 88, delegate { SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume); });
+                ActionButton(row, "削除", 438, 14, 80, delegate
                 {
                     if (!Confirm("この音を一覧から削除しますか？\n設定済みのアラームでは引き続き使えます。")) return;
                     _config.RegisteredSounds.Remove(sound);
                     SaveAndRefresh();
                 });
+                list.Controls.Add(row);
+                rowY += 64;
             }
         }
 
@@ -806,8 +888,8 @@ namespace ProcBell
             Caption(content, "設定", 28, 22, 160, 38, Heading);
 
             // Section 1: Theme
-            Caption(list, "外観テーマ", 2, 2, 300, 26, SubHeading);
-            Caption(list, "Windows のライト／ダーク設定に連動するか、好みの表示に固定できます。", 2, 28, 518, 22, Small, Pal.Muted);
+            Caption(list, "外観テーマ", 2, 4, 300, 28, SubHeading);
+            Caption(list, "Windows のライト／ダーク設定に連動するか、好みの表示に固定できます。", 2, 32, 518, 24, Small, p.Muted);
 
             string[] modes = { "System", "Light", "Dark" };
             string[] titles = { "システム設定", "ライト", "ダーク" };
@@ -822,7 +904,7 @@ namespace ProcBell
 
                 Panel card = new Panel
                 {
-                    Bounds = new Rectangle(2 + i * 176, 58, 166, 80),
+                    Bounds = new Rectangle(2 + i * 176, 68, 166, 84),
                     BackColor = selected ? p.NavActiveBg : p.Surface,
                     Cursor = Cursors.Hand
                 };
@@ -839,7 +921,7 @@ namespace ProcBell
                     }
 
                     // Mini theme preview swatch
-                    int sw = 28, sh = 17, sx = 14, sy = 12;
+                    int sw = 28, sh = 18, sx = 14, sy = 14;
                     if (mode == "System")
                     {
                         using (Brush lb = new SolidBrush(Theme.Light.Bg))
@@ -868,15 +950,15 @@ namespace ProcBell
                     {
                         using (Brush ab = new SolidBrush(p.Accent))
                         {
-                            g.FillEllipse(ab, card.Width - 24, 12, 12, 12);
+                            g.FillEllipse(ab, card.Width - 24, 14, 12, 12);
                         }
                         using (Pen wp = new Pen(Color.White, 1.8f))
                         {
                             wp.StartCap = wp.EndCap = LineCap.Round;
                             g.DrawLines(wp, new[] {
-                                new PointF(card.Width - 21f, 18f),
-                                new PointF(card.Width - 18.8f, 20.2f),
-                                new PointF(card.Width - 15f, 15.8f)
+                                new PointF(card.Width - 21f, 20f),
+                                new PointF(card.Width - 18.8f, 22.2f),
+                                new PointF(card.Width - 15f, 17.8f)
                             });
                         }
                     }
@@ -890,8 +972,8 @@ namespace ProcBell
                     SaveAndRefresh();
                 };
 
-                Label lTitle = Caption(card, title, 12, 35, 142, 22, BodyBold, selected ? p.AccentText : p.Ink);
-                Label lDesc = Caption(card, desc, 12, 55, 142, 18, Small, p.Muted);
+                Label lTitle = Caption(card, title, 12, 38, 142, 22, BodyBold, selected ? p.AccentText : p.Ink);
+                Label lDesc = Caption(card, desc, 12, 58, 142, 18, Small, p.Muted);
                 lTitle.Cursor = lDesc.Cursor = Cursors.Hand;
                 card.Click += delegate { selectMode(); };
                 lTitle.Click += delegate { selectMode(); };
@@ -900,61 +982,30 @@ namespace ProcBell
             }
 
             // Divider
-            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 152, 518, 1), BackColor = p.Border });
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 174, 518, 1), BackColor = p.Border });
 
-            // Section 2: Volume
-            Caption(list, "アラーム音量", 2, 166, 300, 26, SubHeading);
-            Panel volCard = new Panel
-            {
-                Bounds = new Rectangle(2, 198, 518, 62),
-                BackColor = p.Surface
-            };
-            Label volPct = Caption(volCard, _config.Volume + "%", 342, 15, 56, 32, BodyBold, p.Ink);
-            volPct.TextAlign = ContentAlignment.MiddleRight;
-            VolumeSlider slider = new VolumeSlider(_config.Volume)
-            {
-                Bounds = new Rectangle(16, 15, 320, 32)
-            };
-            slider.ValueChanged += delegate(int v)
-            {
-                _config.Volume = v;
-                volPct.Text = v + "%";
-            };
-            slider.ValueCommitted += delegate(int v)
-            {
-                _config.Volume = v;
-                if (_onSave != null) _onSave();
-            };
-            volCard.Controls.Add(slider);
-            Button testBtn = ActionButton(volCard, "▶  試聴", 410, 13, 92, delegate
-            {
-                SoundHelper.TestSound("Preset", Chimes.Default, _config.Volume);
-            });
-            testBtn.BackColor = p.Bg;
-            list.Controls.Add(volCard);
-
-            // Divider
-            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 274, 518, 1), BackColor = p.Border });
-
-            // Section 3: Startup
-            Caption(list, "スタートアップ", 2, 288, 300, 26, SubHeading);
+            // Section 2: Startup
+            Caption(list, "スタートアップ", 2, 194, 300, 28, SubHeading);
             Panel startCard = new Panel
             {
-                Bounds = new Rectangle(2, 320, 518, 62),
+                Bounds = new Rectangle(2, 228, 518, 68),
                 BackColor = p.Surface
             };
-            Caption(startCard, "Windows 起動時に自動起動する", 16, 9, 420, 22, BodyBold, p.Ink);
-            Caption(startCard, "ログイン時に ProcBell をタスクトレイへ静かに常駐させます。", 16, 33, 420, 20, Small, p.Muted);
-            ToggleSwitch(startCard, 448, 15, ConfigStore.IsStartupEnabled(),
+            Caption(startCard, "Windows 起動時に自動起動する", 16, 10, 420, 24, BodyBold, p.Ink);
+            Caption(startCard, "ログイン時に ProcBell をタスクトレイへ静かに常駐させます。", 16, 36, 420, 22, Small, p.Muted);
+            ToggleSwitch(startCard, 448, 18, ConfigStore.IsStartupEnabled(),
                 "Windows 起動時に自動起動する", delegate(bool enabled)
                 {
                     ConfigStore.SetStartup(enabled);
                 });
             list.Controls.Add(startCard);
 
-            // About
+            // Divider & About
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 318, 518, 1), BackColor = p.Border });
+            Version ver = typeof(Program).Assembly.GetName().Version;
             string sysState = NativeMethods.IsWindowsDarkMode() ? "ダーク" : "ライト";
-            Caption(list, "ProcBell v0.1.0   ・   現在の Windows テーマ: " + sysState, 2, 392, 518, 22, Small, p.Muted);
+            Caption(list, string.Format("ProcBell v{0}.{1}.{2}   ・   現在の Windows テーマ: {3}",
+                ver.Major, ver.Minor, ver.Build, sysState), 2, 334, 518, 24, Small, p.Muted);
         }
     }
 
@@ -1244,7 +1295,7 @@ namespace ProcBell
                 days[i] = day;
             }
 
-            Caption(this, "対象アプリ", 26, 182, 94, 34);
+            Caption(this, "対象アプリ", 26, 182, 90, 34);
             ComboBox target = ThemedComboBox(this, 120, 182, 342);
             target.Items.Add("登録アプリのいずれか");
             foreach (string app in config.RegisteredApps) target.Items.Add(app);

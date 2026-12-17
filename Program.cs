@@ -13,8 +13,8 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("ProcBell")]
 [assembly: System.Reflection.AssemblyProduct("ProcBell")]
-[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.2.0.0")]
 
 namespace ProcBell
 {
@@ -661,7 +661,7 @@ namespace ProcBell
                 return;
             }
 
-            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated);
+            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp);
             _settingsForm.FormClosed += delegate
             {
                 SoundHelper.StopPreview();
@@ -763,6 +763,7 @@ namespace ProcBell
         private void ExitApp()
         {
             SoundHelper.StopPreview();
+            AlertForm.CloseAll();
             _checkTimer.Stop();
             _checkTimer.Dispose();
 
@@ -911,31 +912,89 @@ namespace ProcBell
 
     internal sealed class AlertForm : BellWindow
     {
-        private SoundPlayer _player;
-        private System.Windows.Forms.Timer _presetTimer;
+        private static readonly List<AlertForm> ActiveAlerts = new List<AlertForm>();
+        private static readonly Font AlertTimeFont = new Font("Segoe UI Semibold", 17f);
 
-        public AlertForm(AlarmItem alarm, Icon appIcon, int volumePercent = 100) : base("ProcBell", 356, 244)
+        private SoundPlayer _player;
+        private readonly System.Windows.Forms.Timer _dismissTimer;
+        private readonly int _durationMs;
+        private readonly DateTime _startedAt;
+        private readonly string _timeText;
+        private readonly string _titleText;
+        private bool _hovered;
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        public static void CloseAll()
+        {
+            for (int i = ActiveAlerts.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    if (!ActiveAlerts[i].IsDisposed) ActiveAlerts[i].Close();
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        public AlertForm(AlarmItem alarm, Icon appIcon, int volumePercent = 100) : base("ProcBell", 336, 88)
         {
             Icon = appIcon;
-            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
             TopMost = true;
-            MinimizeBox = false;
-            Dial(this, 26, 24);
-            Caption(this, string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute),
-                150, 34, 186, 72, Clock);
-            Caption(this, string.IsNullOrWhiteSpace(alarm.Label) ? "アラーム" : alarm.Label,
-                22, 126, 312, 42, Body).TextAlign = ContentAlignment.MiddleCenter;
-            Button btnStop = ActionButton(this, "停止", 26, 182, 304, Close, true);
-            ResumeLayout(true);
-            AcceptButton = btnStop;
-            CancelButton = btnStop;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
-            if (string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase))
+            _timeText = string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute);
+            _titleText = string.IsNullOrWhiteSpace(alarm.Label) ? "時間になりました" : alarm.Label;
+            bool isPreset = string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase);
+            _durationMs = isPreset ? 10000 : 15000;
+            _startedAt = DateTime.UtcNow;
+
+            ResumeLayout(true);
+
+            ActiveAlerts.Add(this);
+            RepositionAll();
+
+            MouseEnter += delegate { _hovered = true; Invalidate(); };
+            MouseLeave += delegate { _hovered = false; Invalidate(); };
+            MouseDown += delegate { Close(); };
+
+            _dismissTimer = new System.Windows.Forms.Timer();
+            _dismissTimer.Interval = 50;
+            _dismissTimer.Tick += delegate
+            {
+                double elapsed = (DateTime.UtcNow - _startedAt).TotalMilliseconds;
+                if (elapsed >= _durationMs)
+                {
+                    Close();
+                    return;
+                }
+                Invalidate();
+            };
+            _dismissTimer.Start();
+
+            if (isPreset)
             {
                 try
                 {
                     _player = Chimes.Create(Chimes.Default, volumePercent);
-                    _player.PlayLooping();
+                    _player.Play();
                     return;
                 }
                 catch
@@ -953,7 +1012,7 @@ namespace ProcBell
                 try
                 {
                     _player = Chimes.CreateFromWav(alarm.SoundValue, volumePercent);
-                    _player.PlayLooping();
+                    _player.Play();
                     playedWav = true;
                 }
                 catch
@@ -963,17 +1022,122 @@ namespace ProcBell
 
             if (!playedWav)
             {
-                string preset = alarm.SoundValue;
-                SoundHelper.PlayPreset(preset);
-                _presetTimer = new System.Windows.Forms.Timer();
-                _presetTimer.Interval = 2000;
-                _presetTimer.Tick += delegate { SoundHelper.PlayPreset(preset); };
-                _presetTimer.Start();
+                try
+                {
+                    _player = Chimes.Create(Chimes.Default, volumePercent);
+                    _player.Play();
+                }
+                catch
+                {
+                    SoundHelper.PlayPreset(alarm.SoundValue);
+                }
+            }
+        }
+
+        private static void RepositionAll()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int margin = 16;
+            int gap = 10;
+            int y = wa.Bottom - margin;
+            for (int i = 0; i < ActiveAlerts.Count; i++)
+            {
+                AlertForm f = ActiveAlerts[i];
+                if (f.IsDisposed) continue;
+                y -= f.Height;
+                f.Location = new Point(wa.Right - margin - f.Width, y);
+                y -= gap;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            ThemePalette p = Pal;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+
+            float sx = Width / 336f;
+            float sy = Height / 88f;
+
+            using (Brush bg = new SolidBrush(_hovered ? p.Surface : p.Bg))
+            {
+                g.FillRectangle(bg, 0, 0, Width, Height);
+            }
+
+            // Left accent bar
+            using (Brush accent = new SolidBrush(p.Accent))
+            {
+                g.FillRectangle(accent, 0, 0, (int)(4 * sx), Height);
+            }
+
+            // Clock badge icon
+            System.Drawing.Drawing2D.GraphicsState state = g.Save();
+            g.ScaleTransform(sx, sy);
+            using (Brush circle = new SolidBrush(p.AccentSoft))
+            using (Brush dot = new SolidBrush(p.Dot))
+            using (Pen hand = new Pen(p.IsDark ? p.AccentText : p.Accent, 2.4f))
+            {
+                hand.StartCap = hand.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                g.FillEllipse(circle, 16, 20, 44, 44);
+                g.DrawArc(hand, 23, 27, 30, 30, -55, 290);
+                g.DrawLines(hand, new[] { new PointF(38, 33), new PointF(38, 42), new PointF(44.5f, 45.5f) });
+                g.FillEllipse(dot, 35.5f, 23.5f, 5, 5);
+            }
+
+            // Close mark (top-right)
+            using (Pen xPen = new Pen(_hovered ? p.Ink : p.Muted, 1.5f))
+            {
+                xPen.StartCap = xPen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                g.DrawLine(xPen, 314, 14, 322, 22);
+                g.DrawLine(xPen, 322, 14, 314, 22);
+            }
+            g.Restore(state);
+
+            // Text
+            TextRenderer.DrawText(g, _timeText, AlertTimeFont,
+                new Rectangle((int)(72 * sx), (int)(12 * sy), (int)(92 * sx), (int)(34 * sy)),
+                p.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            TextRenderer.DrawText(g, "クリックで閉じる", Small,
+                new Rectangle((int)(164 * sx), (int)(16 * sy), (int)(142 * sx), (int)(26 * sy)),
+                p.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+
+            TextRenderer.DrawText(g, _titleText, Body,
+                new Rectangle((int)(72 * sx), (int)(46 * sy), (int)(246 * sx), (int)(28 * sy)),
+                p.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            // Remaining time bar along bottom
+            double elapsed = (DateTime.UtcNow - _startedAt).TotalMilliseconds;
+            double remain = Math.Max(0.0, 1.0 - elapsed / _durationMs);
+            int barH = Math.Max(2, (int)(3 * sy));
+            int barX = (int)(4 * sx);
+            int barW = (int)((Width - barX) * remain);
+            if (barW > 0)
+            {
+                using (Brush bar = new SolidBrush(p.Accent))
+                {
+                    g.FillRectangle(bar, barX, Height - barH, barW, barH);
+                }
+            }
+
+            // Subtle outer border
+            using (Pen border = new Pen(p.Border, 1))
+            {
+                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
             }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            ActiveAlerts.Remove(this);
+            RepositionAll();
+
+            if (_dismissTimer != null)
+            {
+                _dismissTimer.Stop();
+                _dismissTimer.Dispose();
+            }
+
             if (_player != null)
             {
                 try
@@ -985,13 +1149,6 @@ namespace ProcBell
                 {
                 }
                 _player = null;
-            }
-
-            if (_presetTimer != null)
-            {
-                _presetTimer.Stop();
-                _presetTimer.Dispose();
-                _presetTimer = null;
             }
 
             base.OnFormClosed(e);
