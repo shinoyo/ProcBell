@@ -9,10 +9,26 @@ namespace ProcBell
     {
         private SoundPlayer _soundPlayer;
         private MediaPlayer _mediaPlayer;
+        private System.Windows.Forms.Timer _endTimer;
 
-        private AudioPlayback(SoundPlayer player)
+        private AudioPlayback(SoundPlayer player, TimeSpan duration, Action onEnded)
         {
             _soundPlayer = player;
+            // SoundPlayer has no playback-completed event.
+            if (onEnded != null)
+            {
+                _endTimer = new System.Windows.Forms.Timer
+                {
+                    Interval = (int)Math.Min(int.MaxValue, Math.Max(1, Math.Ceiling(duration.TotalMilliseconds)))
+                };
+                _endTimer.Tick += delegate
+                {
+                    if (_endTimer == null) return;
+                    _endTimer.Stop();
+                    onEnded();
+                };
+                _endTimer.Start();
+            }
         }
 
         private AudioPlayback(MediaPlayer player)
@@ -20,13 +36,13 @@ namespace ProcBell
             _mediaPlayer = player;
         }
 
-        public static AudioPlayback PlayPreset(string key, int volumePercent)
+        public static AudioPlayback PlayPreset(string key, int volumePercent, Action onEnded = null)
         {
             SoundPlayer player = Chimes.Create(key, volumePercent);
             try
             {
                 player.Play();
-                return new AudioPlayback(player);
+                return new AudioPlayback(player, TimeSpan.FromSeconds(Chimes.PresetSeconds), onEnded);
             }
             catch
             {
@@ -35,7 +51,7 @@ namespace ProcBell
             }
         }
 
-        public static AudioPlayback PlayFile(string filePath, int volumePercent, Action<string> onError = null, Action<TimeSpan> onDurationReady = null)
+        public static AudioPlayback PlayFile(string filePath, int volumePercent, Action<string> onError = null, Action<TimeSpan> onDurationReady = null, Action onEnded = null)
         {
             string ext = Path.GetExtension(filePath);
             if (string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase))
@@ -43,13 +59,14 @@ namespace ProcBell
                 try
                 {
                     TimeSpan? wavDur = Chimes.TryGetWavDuration(filePath);
-                    SoundPlayer player = Chimes.CreateFromWav(filePath, volumePercent);
-                    player.Play();
-                    if (wavDur.HasValue && onDurationReady != null)
+                    if (wavDur.HasValue || onEnded == null)
                     {
-                        onDurationReady(wavDur.Value);
+                        SoundPlayer player = Chimes.CreateFromWav(filePath, volumePercent);
+                        player.Play();
+                        if (wavDur.HasValue && onDurationReady != null)
+                            onDurationReady(wavDur.Value);
+                        return new AudioPlayback(player, wavDur.GetValueOrDefault(), onEnded);
                     }
-                    return new AudioPlayback(player);
                 }
                 catch
                 {
@@ -58,6 +75,9 @@ namespace ProcBell
             }
 
             MediaPlayer mp = new MediaPlayer();
+            AudioPlayback playback = new AudioPlayback(mp);
+            if (onEnded != null)
+                mp.MediaEnded += delegate { if (playback._mediaPlayer != null) onEnded(); };
             mp.Volume = Chimes.GainFromPercent(volumePercent);
             if (onDurationReady != null)
             {
@@ -73,17 +93,23 @@ namespace ProcBell
             {
                 mp.MediaFailed += delegate(object sender, ExceptionEventArgs e)
                 {
+                    if (playback._mediaPlayer == null) return;
                     string msg = (e != null && e.ErrorException != null) ? e.ErrorException.Message : "再生に失敗しました。";
                     onError(msg);
                 };
             }
             mp.Open(new Uri(Path.GetFullPath(filePath), UriKind.Absolute));
             mp.Play();
-            return new AudioPlayback(mp);
+            return playback;
         }
 
         public void Dispose()
         {
+            if (_endTimer != null)
+            {
+                _endTimer.Dispose();
+                _endTimer = null;
+            }
             if (_soundPlayer != null)
             {
                 try
@@ -115,6 +141,7 @@ namespace ProcBell
     internal static class Chimes
     {
         public const string Default = "Default";
+        public const int PresetSeconds = 3;
         public static readonly string[] Keys = { Default };
         public static readonly string[] Names = { "デフォルト" };
 
@@ -137,7 +164,7 @@ namespace ProcBell
         {
             double gain = GainFromPercent(volumePercent);
             const int rate = 24000;
-            double[] samples = new double[rate * 3];
+            double[] samples = new double[rate * PresetSeconds];
             if (gain > 0.0)
             {
                 for (int n = 0; n < Notes.Length; n++)

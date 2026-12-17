@@ -218,6 +218,30 @@ namespace ProcBell
             return b;
         }
 
+        protected static Button PreviewButton(Control parent, int x, int y, int width, Action<Action> play)
+        {
+            const string idle = "▶  試聴";
+            bool playing = false;
+            Button button = null;
+            button = ActionButton(parent, idle, x, y, width, delegate
+            {
+                if (playing)
+                {
+                    SoundHelper.StopPreview();
+                    return;
+                }
+                playing = true;
+                button.Text = "■  停止";
+                play(delegate
+                {
+                    playing = false;
+                    if (!button.IsDisposed) button.Text = idle;
+                });
+            });
+            button.Disposed += delegate { if (playing) SoundHelper.StopPreview(); };
+            return button;
+        }
+
         protected static CheckBox ToggleSwitch(Control parent, int x, int y, bool initial, string accessibleName, Action<bool> onChanged)
         {
             CheckBox toggle = new CheckBox
@@ -853,7 +877,6 @@ namespace ProcBell
         {
             ThemePalette p = Pal;
             Caption(content, "サウンド", 28, 22, 160, 38, Heading);
-            ActionButton(content, "停止", 336, 24, 76, SoundHelper.StopPreview);
             ActionButton(content, "＋  音声を追加", 420, 24, 150, AddRegisteredWav, true);
 
             // Section 1: Volume
@@ -874,10 +897,8 @@ namespace ProcBell
                 if (_onSave != null) _onSave();
             };
             volCard.Controls.Add(globalVol);
-            Button testBtn = ActionButton(volCard, "▶  試聴", 410, 13, 92, delegate
-            {
-                SoundHelper.TestSound("Preset", Chimes.Default, _config.Volume);
-            });
+            Button testBtn = PreviewButton(volCard, 410, 13, 92,
+                done => SoundHelper.TestSound("Preset", Chimes.Default, _config.Volume, done));
             testBtn.BackColor = p.Bg;
             list.Controls.Add(volCard);
 
@@ -896,7 +917,7 @@ namespace ProcBell
                 row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
                 Caption(row, Chimes.Names[i], 4, 11, 132, 40, BodyBold, p.AccentText);
                 Caption(row, details[i], 140, 11, 274, 40);
-                ActionButton(row, "▶  試聴", 424, 13, 94, delegate { SoundHelper.TestSound("Preset", key, _config.Volume); });
+                PreviewButton(row, 424, 13, 94, done => SoundHelper.TestSound("Preset", key, _config.Volume, done));
                 list.Controls.Add(row);
                 rowY += 62;
             }
@@ -907,7 +928,7 @@ namespace ProcBell
                 row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
                 Caption(row, sound.Name, 4, 6, 326, 24, Body);
                 Caption(row, sound.FilePath, 4, 32, 326, 24, Small, p.Muted);
-                ActionButton(row, "▶  試聴", 342, 14, 88, delegate { SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume); });
+                PreviewButton(row, 342, 14, 88, done => SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume, done));
                 ActionButton(row, "削除", 438, 14, 80, delegate
                 {
                     if (!Confirm(sound.Name + " を削除しますか？\nこの音を使っているアラームは「デフォルト」に戻ります。")) return;
@@ -1525,8 +1546,8 @@ namespace ProcBell
             bool useGlobal = alarm.Volume < 0;
             Func<int> effectiveVolume = delegate { return useGlobal ? config.Volume : customVolume; };
 
-            ActionButton(this, "▶  試聴", 120, 336, 98, delegate { SoundHelper.TestSound(type(), value(), effectiveVolume()); });
-            ActionButton(this, "停止", 226, 336, 78, SoundHelper.StopPreview);
+            PreviewButton(this, 120, 336, 98, done => SoundHelper.TestSound(type(), value(), effectiveVolume(), done));
+            sound.SelectedIndexChanged += delegate { SoundHelper.StopPreview(); };
             ActionButton(this, "音声ファイルを選択", 312, 336, 150, delegate
             {
                 using (OpenFileDialog dialog = new OpenFileDialog { Filter = "音声ファイル (*.wav;*.mp3)|*.wav;*.mp3|WAV (*.wav)|*.wav|MP3 (*.mp3)|*.mp3" })

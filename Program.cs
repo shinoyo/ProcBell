@@ -493,6 +493,7 @@ namespace ProcBell
     internal static class SoundHelper
     {
         private static AudioPlayback _previewPlayer;
+        private static Action _previewStopped;
 
         public static string GetPresetDisplayName(string preset)
         {
@@ -520,6 +521,8 @@ namespace ProcBell
 
         public static void StopPreview()
         {
+            Action stopped = _previewStopped;
+            _previewStopped = null;
             if (_previewPlayer != null)
             {
                 try
@@ -531,17 +534,19 @@ namespace ProcBell
                 }
                 _previewPlayer = null;
             }
+            if (stopped != null) stopped();
         }
 
-        public static void TestSound(string soundType, string soundValue, int volumePercent = 100)
+        public static void TestSound(string soundType, string soundValue, int volumePercent, Action onStopped)
         {
             StopPreview();
+            _previewStopped = onStopped;
 
             if (string.Equals(soundType, "Preset", StringComparison.OrdinalIgnoreCase))
             {
                 try
                 {
-                    _previewPlayer = AudioPlayback.PlayPreset(Chimes.Default, volumePercent);
+                    _previewPlayer = AudioPlayback.PlayPreset(soundValue, volumePercent, StopPreview);
                 }
                 catch
                 {
@@ -553,6 +558,7 @@ namespace ProcBell
 
             if (string.IsNullOrEmpty(soundValue) || !File.Exists(soundValue))
             {
+                StopPreview();
                 MessageBox.Show(
                     "指定された音声ファイルが見つかりません。",
                     ConfigStore.AppName,
@@ -571,7 +577,7 @@ namespace ProcBell
                         ConfigStore.AppName,
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
-                });
+                }, onEnded: StopPreview);
             }
             catch (Exception ex)
             {
@@ -846,6 +852,7 @@ namespace ProcBell
 
         private void TriggerAlarm(AlarmItem alarm)
         {
+            SoundHelper.StopPreview();
             AlertForm alert = new AlertForm(alarm, _appIcon, alarm.GetEffectiveVolume(_config));
             alert.FormClosed += delegate
             {
