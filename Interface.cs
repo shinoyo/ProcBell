@@ -387,6 +387,7 @@ namespace ProcBell
         private readonly AppConfig _config;
         private readonly Action _onSave;
         private readonly Action _onExit;
+        private readonly Func<bool> _isPaused;
         private readonly Panel _sidebar = new Panel();
         private readonly Panel _divider = new Panel();
         private readonly Panel _page = new Panel();
@@ -396,13 +397,17 @@ namespace ProcBell
         private readonly FlatBtn _hideButton = new FlatBtn();
         private readonly FlatBtn _exitButton = new FlatBtn();
         private readonly Button[] _tabs = new Button[4];
+        private readonly System.Windows.Forms.Timer _appStatusTimer = new System.Windows.Forms.Timer();
+        private readonly System.Collections.Generic.List<Action<System.Collections.Generic.HashSet<string>>> _appStatusUpdaters =
+            new System.Collections.Generic.List<Action<System.Collections.Generic.HashSet<string>>>();
         private int _section;
 
-        public SettingsForm(AppConfig config, Icon appIcon, Action onSave, Action onExit = null) : base("ProcBell", 792, 520)
+        public SettingsForm(AppConfig config, Icon appIcon, Action onSave, Action onExit = null, Func<bool> isPaused = null) : base("ProcBell", 792, 520)
         {
             _config = config;
             _onSave = onSave;
             _onExit = onExit;
+            _isPaused = isPaused;
             Theme.Mode = _config.ThemeMode;
             Icon = appIcon;
             StartPosition = FormStartPosition.CenterScreen;
@@ -489,8 +494,43 @@ namespace ProcBell
             _page.Bounds = new Rectangle(193, 0, 599, 520);
             Controls.Add(_page);
 
+            _appStatusTimer.Interval = 3000;
+            _appStatusTimer.Tick += delegate
+            {
+                if (_section != 1 || _appStatusUpdaters.Count == 0 || IsDisposed) return;
+                System.Collections.Generic.HashSet<string> running = NativeMethods.GetRunningProcessNames();
+                for (int i = 0; i < _appStatusUpdaters.Count; i++)
+                {
+                    _appStatusUpdaters[i](running);
+                }
+            };
+            FormClosed += delegate
+            {
+                _appStatusTimer.Stop();
+                _appStatusTimer.Dispose();
+            };
+
             ResumeLayout(true);
             RefreshUI();
+        }
+
+        public void RefreshStatus()
+        {
+            ThemePalette p = Pal;
+            bool paused = _isPaused != null && _isPaused();
+            if (paused)
+            {
+                _sidebarStatus.ForeColor = p.Dot;
+                _sidebarStatus.Text = "一時停止中";
+            }
+            else
+            {
+                int enabledCount = _config.Alarms.Count(a => a.Enabled);
+                _sidebarStatus.ForeColor = p.Muted;
+                _sidebarStatus.Text = enabledCount > 0
+                    ? string.Format("有効アラーム {0} 件", enabledCount)
+                    : "有効アラーム なし";
+            }
         }
 
         protected override void OnSystemThemeChanged()
@@ -642,11 +682,7 @@ namespace ProcBell
             _divider.BackColor = p.Border;
             _page.BackColor = p.Bg;
 
-            int enabledCount = _config.Alarms.Count(a => a.Enabled);
-            _sidebarStatus.ForeColor = p.Muted;
-            _sidebarStatus.Text = enabledCount > 0
-                ? string.Format("有効アラーム {0} 件", enabledCount)
-                : "有効アラーム なし";
+            RefreshStatus();
 
             _hideButton.BackColor = p.Surface;
             _hideButton.ForeColor = p.Muted;
@@ -671,6 +707,9 @@ namespace ProcBell
                 _tabs[i].Invalidate();
             }
 
+            _appStatusTimer.Stop();
+            _appStatusUpdaters.Clear();
+
             _page.SuspendLayout();
             while (_page.Controls.Count > 0) _page.Controls[0].Dispose();
 
@@ -688,6 +727,8 @@ namespace ProcBell
             else if (_section == 1) Apps(content, list);
             else if (_section == 2) Sounds(content, list);
             else Settings(content, list);
+
+            if (_section == 1 && _appStatusUpdaters.Count > 0) _appStatusTimer.Start();
 
             float scale = _page.Width / 599f;
             if (Math.Abs(scale - 1f) > 0.001f)
@@ -740,8 +781,10 @@ namespace ProcBell
                     0, 10, 104, 58, Clock, alarm.Enabled ? Pal.Ink : Pal.Muted);
                 string target = alarm.TargetApp == "ALL" ? "登録アプリのいずれか" : alarm.TargetApp;
                 Caption(row, alarm.GetDaysText() + "　" + target, 108, 13, 214, 26, Body);
-                Caption(row, SoundHelper.GetDisplayLabel(_config, alarm.SoundType, alarm.SoundValue)
-                    + (string.IsNullOrWhiteSpace(alarm.Label) ? "" : "　" + alarm.Label), 108, 41, 214, 24, Small, Pal.Muted);
+                string soundInfo = SoundHelper.GetDisplayLabel(_config, alarm.SoundType, alarm.SoundValue);
+                if (alarm.Volume >= 0) soundInfo += " (" + alarm.Volume + "%)";
+                Caption(row, soundInfo + (string.IsNullOrWhiteSpace(alarm.Label) ? "" : "　" + alarm.Label),
+                    108, 41, 214, 24, Small, Pal.Muted);
 
                 ToggleSwitch(row, 328, 24, alarm.Enabled, clock.Text + " のアラーム", delegate(bool on)
                 {
@@ -749,9 +792,7 @@ namespace ProcBell
                     clock.ForeColor = on ? Pal.Ink : Pal.Muted;
                     int enabledCount = _config.Alarms.Count(a => a.Enabled);
                     if (!needsApp) count.Text = enabledCount + " 件がオン";
-                    _sidebarStatus.Text = enabledCount > 0
-                        ? string.Format("有効アラーム {0} 件", enabledCount)
-                        : "有効アラーム なし";
+                    RefreshStatus();
                     if (_onSave != null) _onSave();
                 });
 
@@ -794,14 +835,47 @@ namespace ProcBell
                 return;
             }
 
+            System.Collections.Generic.HashSet<string> running = NativeMethods.GetRunningProcessNames();
             foreach (string app in _config.RegisteredApps)
             {
+                string appName = app;
+                bool isRunning = running.Contains(appName);
                 Panel row = Row(list, 60);
-                Caption(row, app, 4, 10, 424, 40, Body);
+
+                Panel dot = new Panel { Bounds = new Rectangle(6, 25, 10, 10), BackColor = Color.Transparent };
+                dot.Tag = isRunning;
+                dot.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    ThemePalette cur = Pal;
+                    bool on = (bool)dot.Tag;
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (Brush b = new SolidBrush(on ? (cur.IsDark ? cur.AccentText : cur.Accent) : cur.ToggleOff))
+                    {
+                        e.Graphics.FillEllipse(b, 0.5f, 0.5f, dot.Width - 1.5f, dot.Height - 1.5f);
+                    }
+                };
+                row.Controls.Add(dot);
+
+                Caption(row, appName, 24, 10, 326, 40, Body);
+                Label stateLabel = Caption(row, isRunning ? "起動中" : "未起動", 356, 10, 74, 40,
+                    Small, isRunning ? Pal.AccentText : Pal.Muted);
+                stateLabel.TextAlign = ContentAlignment.MiddleRight;
+
+                _appStatusUpdaters.Add(delegate(System.Collections.Generic.HashSet<string> nowRunning)
+                {
+                    if (dot.IsDisposed || stateLabel.IsDisposed) return;
+                    bool nowOn = nowRunning.Contains(appName);
+                    if ((bool)dot.Tag == nowOn) return;
+                    dot.Tag = nowOn;
+                    dot.Invalidate();
+                    stateLabel.Text = nowOn ? "起動中" : "未起動";
+                    stateLabel.ForeColor = nowOn ? Pal.AccentText : Pal.Muted;
+                });
+
                 ActionButton(row, "削除", 442, 12, 78, delegate
                 {
-                    if (Confirm(app + " を削除しますか？\nこのアプリ専用のアラームは「登録アプリのいずれか」に変わります。"))
-                        RemoveApp(app);
+                    if (Confirm(appName + " を削除しますか？\nこのアプリ専用のアラームは「登録アプリのいずれか」に変わります。"))
+                        RemoveApp(appName);
                 });
             }
         }
@@ -820,23 +894,17 @@ namespace ProcBell
                 Bounds = new Rectangle(2, 34, 518, 62),
                 BackColor = p.Surface
             };
-            Label volPct = Caption(volCard, _config.Volume + "%", 342, 15, 56, 32, BodyBold, p.Ink);
-            volPct.TextAlign = ContentAlignment.MiddleRight;
-            VolumeSlider slider = new VolumeSlider(_config.Volume)
+            VolumeControl globalVol = new VolumeControl(_config.Volume, 378, p.Surface)
             {
-                Bounds = new Rectangle(16, 15, 320, 32)
+                Location = new Point(16, 15)
             };
-            slider.ValueChanged += delegate(int v)
-            {
-                _config.Volume = v;
-                volPct.Text = v + "%";
-            };
-            slider.ValueCommitted += delegate(int v)
+            globalVol.ValueChanged += delegate(int v) { _config.Volume = v; };
+            globalVol.ValueCommitted += delegate(int v)
             {
                 _config.Volume = v;
                 if (_onSave != null) _onSave();
             };
-            volCard.Controls.Add(slider);
+            volCard.Controls.Add(globalVol);
             Button testBtn = ActionButton(volCard, "▶  試聴", 410, 13, 92, delegate
             {
                 SoundHelper.TestSound("Preset", Chimes.Default, _config.Volume);
@@ -873,9 +941,8 @@ namespace ProcBell
                 ActionButton(row, "▶  試聴", 342, 14, 88, delegate { SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume); });
                 ActionButton(row, "削除", 438, 14, 80, delegate
                 {
-                    if (!Confirm("この音を一覧から削除しますか？\n設定済みのアラームでは引き続き使えます。")) return;
-                    _config.RegisteredSounds.Remove(sound);
-                    SaveAndRefresh();
+                    if (!Confirm(sound.Name + " を削除しますか？\nこの音を使っているアラームは「デフォルト」に戻ります。")) return;
+                    RemoveSound(sound);
                 });
                 list.Controls.Add(row);
                 rowY += 64;
@@ -1030,6 +1097,12 @@ namespace ProcBell
             }
         }
 
+        public void SetValueSilent(int value)
+        {
+            _value = Math.Max(0, Math.Min(100, value));
+            Invalidate();
+        }
+
         public VolumeSlider(int initial)
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
@@ -1052,24 +1125,28 @@ namespace ProcBell
             float cy = Height / 2f;
             float knobX = pad + trackW * (_value / 100f);
 
-            using (Pen bgTrack = new Pen(p.ToggleOff, 6f))
+            float r = 8.5f;
+            Color activeColor = Enabled ? p.Accent : p.ToggleOff;
+            Color trackColor = Enabled ? p.ToggleOff : p.Border;
+
+            using (Pen bgTrack = new Pen(trackColor, 6f))
             {
                 bgTrack.StartCap = bgTrack.EndCap = LineCap.Round;
                 g.DrawLine(bgTrack, pad, cy, pad + trackW, cy);
             }
             if (_value > 0)
             {
-                using (Pen activeTrack = new Pen(p.Accent, 6f))
+                using (Pen activeTrack = new Pen(activeColor, 6f))
                 {
                     activeTrack.StartCap = activeTrack.EndCap = LineCap.Round;
                     g.DrawLine(activeTrack, pad, cy, knobX, cy);
                 }
             }
 
-            float r = 8.5f;
-            using (Pen ring = new Pen(p.Accent, 2f))
+            using (Brush knobFill = new SolidBrush(Enabled ? Color.White : p.Surface))
+            using (Pen ring = new Pen(activeColor, 2f))
             {
-                g.FillEllipse(Brushes.White, knobX - r, cy - r, r * 2, r * 2);
+                g.FillEllipse(knobFill, knobX - r, cy - r, r * 2, r * 2);
                 g.DrawEllipse(ring, knobX - r, cy - r, r * 2, r * 2);
             }
         }
@@ -1080,6 +1157,13 @@ namespace ProcBell
             float trackW = Math.Max(1f, Width - pad * 2);
             float ratio = (x - pad) / trackW;
             Value = (int)Math.Round(Math.Max(0f, Math.Min(1f, ratio)) * 100f);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Invalidate();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1126,6 +1210,154 @@ namespace ProcBell
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Left) { Value -= 5; if (ValueCommitted != null) ValueCommitted(_value); e.Handled = true; }
             else if (e.KeyCode == Keys.Right) { Value += 5; if (ValueCommitted != null) ValueCommitted(_value); e.Handled = true; }
+        }
+    }
+
+    internal sealed class VolumeControl : Panel
+    {
+        private readonly VolumeSlider _slider;
+        private readonly Panel _boxFrame;
+        private readonly TextBox _numBox;
+        private readonly Label _pctLabel;
+        private bool _syncing;
+
+        public event Action<int> ValueChanged;
+        public event Action<int> ValueCommitted;
+
+        public int Value
+        {
+            get { return _slider.Value; }
+            set
+            {
+                int clamped = Math.Max(0, Math.Min(100, value));
+                _syncing = true;
+                _slider.SetValueSilent(clamped);
+                _numBox.Text = clamped.ToString();
+                _syncing = false;
+            }
+        }
+
+        public VolumeControl(int initial, int width, Color bgColor)
+        {
+            ThemePalette p = Theme.Current;
+            Size = new Size(width, 32);
+            BackColor = bgColor;
+
+            int boxW = 54;
+            int pctW = 20;
+            int gap = 10;
+            int sliderW = Math.Max(80, width - boxW - pctW - gap - 4);
+
+            _slider = new VolumeSlider(initial)
+            {
+                Bounds = new Rectangle(0, 0, sliderW, 32)
+            };
+            _slider.ValueChanged += delegate(int v)
+            {
+                if (_syncing) return;
+                _syncing = true;
+                _numBox.Text = v.ToString();
+                _syncing = false;
+                if (ValueChanged != null) ValueChanged(v);
+            };
+            _slider.ValueCommitted += delegate(int v)
+            {
+                if (ValueCommitted != null) ValueCommitted(v);
+            };
+            Controls.Add(_slider);
+
+            _boxFrame = new Panel
+            {
+                Bounds = new Rectangle(sliderW + gap, 1, boxW, 30),
+                BackColor = p.InputBg
+            };
+            _boxFrame.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Theme.Current.Border, 1))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, _boxFrame.Width - 1, _boxFrame.Height - 1);
+                }
+            };
+
+            _numBox = new TextBox
+            {
+                Text = Math.Max(0, Math.Min(100, initial)).ToString(),
+                BorderStyle = BorderStyle.None,
+                BackColor = p.InputBg,
+                ForeColor = p.Ink,
+                Font = new Font("Yu Gothic UI", 10f),
+                TextAlign = HorizontalAlignment.Right,
+                MaxLength = 3,
+                Bounds = new Rectangle(6, 6, boxW - 12, 18)
+            };
+            _numBox.KeyPress += delegate(object sender, KeyPressEventArgs e)
+            {
+                if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar)) e.Handled = true;
+            };
+            _numBox.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Up) { StepAndCommit(1); e.Handled = true; e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Down) { StepAndCommit(-1); e.Handled = true; e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Enter) { CommitText(); e.Handled = true; e.SuppressKeyPress = true; }
+            };
+            _numBox.TextChanged += delegate
+            {
+                if (_syncing) return;
+                int num;
+                if (int.TryParse(_numBox.Text, out num))
+                {
+                    int clamped = Math.Max(0, Math.Min(100, num));
+                    _syncing = true;
+                    _slider.SetValueSilent(clamped);
+                    _syncing = false;
+                    if (ValueChanged != null) ValueChanged(clamped);
+                }
+            };
+            _numBox.Leave += delegate { CommitText(); };
+            _boxFrame.Controls.Add(_numBox);
+            Controls.Add(_boxFrame);
+
+            _pctLabel = new Label
+            {
+                Text = "%",
+                Font = new Font("Yu Gothic UI", 9.5f),
+                ForeColor = p.Muted,
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(sliderW + gap + boxW + 4, 0, pctW, 32)
+            };
+            Controls.Add(_pctLabel);
+        }
+
+        private void StepAndCommit(int delta)
+        {
+            int next = Math.Max(0, Math.Min(100, _slider.Value + delta));
+            Value = next;
+            if (ValueChanged != null) ValueChanged(next);
+            if (ValueCommitted != null) ValueCommitted(next);
+        }
+
+        private void CommitText()
+        {
+            int num;
+            int next = int.TryParse(_numBox.Text, out num) ? Math.Max(0, Math.Min(100, num)) : _slider.Value;
+            Value = next;
+            if (ValueChanged != null) ValueChanged(next);
+            if (ValueCommitted != null) ValueCommitted(next);
+        }
+
+        public void SetEditable(bool editable)
+        {
+            ThemePalette p = Theme.Current;
+            _slider.Enabled = editable;
+            _numBox.ReadOnly = !editable;
+            _numBox.TabStop = editable;
+            _numBox.Cursor = editable ? Cursors.IBeam : Cursors.Default;
+            _numBox.BackColor = editable ? p.InputBg : p.Surface;
+            _boxFrame.BackColor = editable ? p.InputBg : p.Surface;
+            _numBox.ForeColor = editable ? p.Ink : p.Muted;
+            _pctLabel.ForeColor = editable ? p.Muted : p.ToggleOff;
+            _boxFrame.Invalidate();
         }
     }
 
@@ -1256,7 +1488,7 @@ namespace ProcBell
 
     internal sealed class AlarmEditForm : BellWindow
     {
-        public AlarmEditForm(AlarmItem alarm, AppConfig config) : base("アラームの設定", 492, 488)
+        public AlarmEditForm(AlarmItem alarm, AppConfig config) : base("アラームの設定", 492, 574)
         {
             ThemePalette p = Pal;
             MinimizeBox = false;
@@ -1320,7 +1552,11 @@ namespace ProcBell
             Func<string> type = delegate { return sound.SelectedIndex < wavStart ? "Preset" : "Wav"; };
             Func<string> value = delegate { return ((SoundItem)sound.SelectedItem).FilePath; };
 
-            ActionButton(this, "▶  試聴", 120, 336, 98, delegate { SoundHelper.TestSound(type(), value(), config.Volume); });
+            int customVolume = alarm.Volume >= 0 ? alarm.Volume : config.Volume;
+            bool useGlobal = alarm.Volume < 0;
+            Func<int> effectiveVolume = delegate { return useGlobal ? config.Volume : customVolume; };
+
+            ActionButton(this, "▶  試聴", 120, 336, 98, delegate { SoundHelper.TestSound(type(), value(), effectiveVolume()); });
             ActionButton(this, "停止", 226, 336, 78, SoundHelper.StopPreview);
             ActionButton(this, "音声ファイルを選択", 312, 336, 150, delegate
             {
@@ -1332,8 +1568,40 @@ namespace ProcBell
                 }
             });
 
-            CancelButton = ActionButton(this, "キャンセル", 200, 422, 126, Close);
-            AcceptButton = ActionButton(this, "保存", 336, 422, 126, delegate
+            Caption(this, "音量", 26, 390, 88, 28);
+            CheckBox useGlobalCheck = new CheckBox
+            {
+                Text = "全体音量に合わせる (" + config.Volume + "%)",
+                Checked = useGlobal,
+                Cursor = Cursors.Hand,
+                Font = Body,
+                ForeColor = p.Ink,
+                BackColor = Color.Transparent,
+                Bounds = new Rectangle(120, 390, 342, 28)
+            };
+            Controls.Add(useGlobalCheck);
+
+            VolumeControl volControl = new VolumeControl(effectiveVolume(), 342, p.Bg)
+            {
+                Location = new Point(120, 426)
+            };
+            volControl.ValueChanged += delegate(int v)
+            {
+                if (!useGlobal) customVolume = v;
+            };
+            Controls.Add(volControl);
+
+            Action syncVolState = delegate
+            {
+                useGlobal = useGlobalCheck.Checked;
+                volControl.Value = useGlobal ? config.Volume : customVolume;
+                volControl.SetEditable(!useGlobal);
+            };
+            useGlobalCheck.CheckedChanged += delegate { syncVolState(); };
+            syncVolState();
+
+            CancelButton = ActionButton(this, "キャンセル", 200, 506, 126, Close);
+            AcceptButton = ActionButton(this, "保存", 336, 506, 126, delegate
             {
                 if (!days.Any(d => d.Checked))
                 {
@@ -1347,6 +1615,7 @@ namespace ProcBell
                 alarm.Label = memo.Text.Trim();
                 alarm.SoundType = type();
                 alarm.SoundValue = value();
+                alarm.Volume = useGlobal ? -1 : volControl.Value;
                 if (alarm.SoundType == "Wav" && !config.RegisteredSounds.Any(s =>
                     string.Equals(s.FilePath, alarm.SoundValue, StringComparison.OrdinalIgnoreCase)))
                     config.RegisteredSounds.Add((SoundItem)sound.SelectedItem);

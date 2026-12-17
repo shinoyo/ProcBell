@@ -21,6 +21,7 @@ namespace ProcBell
     internal static class Program
     {
         private const string MutexName = "ProcBell_SingleInstance_Mutex";
+        internal const string ShowEventName = "ProcBell_ShowSettings_Event";
 
         [STAThread]
         private static void Main(string[] args)
@@ -32,11 +33,16 @@ namespace ProcBell
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show(
-                        "ProcBellはすでに起動しています。タスクトレイを確認してください。",
-                        "ProcBell",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
+                    try
+                    {
+                        using (EventWaitHandle showEvent = EventWaitHandle.OpenExisting(ShowEventName))
+                        {
+                            showEvent.Set();
+                        }
+                    }
+                    catch
+                    {
+                    }
                     return;
                 }
 
@@ -83,6 +89,21 @@ namespace ProcBell
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        public static void TryBringToFront(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                SetForegroundWindow(hwnd);
+            }
+            catch
+            {
+            }
+        }
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
@@ -290,6 +311,7 @@ namespace ProcBell
         public string TargetApp { get; set; }
         public string SoundType { get; set; }
         public string SoundValue { get; set; }
+        public int Volume { get; set; }
         public bool Enabled { get; set; }
 
         public AlarmItem()
@@ -302,6 +324,7 @@ namespace ProcBell
             TargetApp = "ALL";
             SoundType = "Preset";
             SoundValue = Chimes.Default;
+            Volume = -1;
             Enabled = true;
         }
 
@@ -321,6 +344,14 @@ namespace ProcBell
             {
                 SoundValue = Chimes.Default;
             }
+            if (Volume < -1) Volume = -1;
+            if (Volume > 100) Volume = 100;
+        }
+
+        public int GetEffectiveVolume(AppConfig config)
+        {
+            if (Volume >= 0 && Volume <= 100) return Volume;
+            return config != null ? config.Volume : 100;
         }
 
         public string GetDaysText()
@@ -592,9 +623,14 @@ namespace ProcBell
         private readonly NotifyIcon _trayIcon;
         private readonly System.Windows.Forms.Timer _checkTimer;
         private readonly Dictionary<string, string> _lastTriggered;
+        private readonly EventWaitHandle _showEvent;
+        private readonly RegisteredWaitHandle _showWaitHandle;
+        private readonly Control _marshalControl;
+        private readonly ToolStripMenuItem _pauseItem;
         private string _lastMinuteKey;
         private SettingsForm _settingsForm;
         private bool _isExiting;
+        private bool _paused;
 
         public TrayAppContext(bool silent)
         {
@@ -604,18 +640,44 @@ namespace ProcBell
             _lastMinuteKey = string.Empty;
             _appIcon = LoadAppIcon();
 
+            _marshalControl = new Control();
+            IntPtr unusedHandle = _marshalControl.Handle;
+            _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
+            _showWaitHandle = ThreadPool.RegisterWaitForSingleObject(_showEvent, delegate
+            {
+                if (_isExiting) return;
+                try
+                {
+                    if (_marshalControl.IsHandleCreated && !_marshalControl.IsDisposed)
+                    {
+                        _marshalControl.BeginInvoke((Action)OpenSettings);
+                    }
+                }
+                catch
+                {
+                }
+            }, null, -1, false);
+
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("設定を開く");
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += delegate { OpenSettings(); };
 
+            _pauseItem = new ToolStripMenuItem("一時停止");
+            _pauseItem.Click += delegate { TogglePause(); };
+
             ToolStripMenuItem exitItem = new ToolStripMenuItem("終了");
             exitItem.Click += delegate { ExitApp(); };
 
             menu.Items.Add(openItem);
+            menu.Items.Add(_pauseItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
-            menu.Opening += delegate { Theme.ApplyMenuTheme(menu); };
+            menu.Opening += delegate
+            {
+                _pauseItem.Checked = _paused;
+                Theme.ApplyMenuTheme(menu);
+            };
 
             _trayIcon = new NotifyIcon();
             _trayIcon.Icon = _appIcon;
@@ -652,15 +714,33 @@ namespace ProcBell
             return (Icon)SystemIcons.Application.Clone();
         }
 
+        private void TogglePause()
+        {
+            _paused = !_paused;
+            _pauseItem.Checked = _paused;
+            UpdateTrayTooltip();
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.RefreshStatus();
+            }
+        }
+
         private void UpdateTrayTooltip()
         {
-            int enabledCount = 0;
-            for (int i = 0; i < _config.Alarms.Count; i++)
+            string text;
+            if (_paused)
             {
-                if (_config.Alarms[i].Enabled) enabledCount++;
+                text = "ProcBell（一時停止中）";
             }
-
-            string text = string.Format("ProcBell（監視中: 有効アラーム {0}件）", enabledCount);
+            else
+            {
+                int enabledCount = 0;
+                for (int i = 0; i < _config.Alarms.Count; i++)
+                {
+                    if (_config.Alarms[i].Enabled) enabledCount++;
+                }
+                text = string.Format("ProcBell（監視中: 有効アラーム {0}件）", enabledCount);
+            }
             if (text.Length > 63) text = text.Substring(0, 63);
             _trayIcon.Text = text;
         }
@@ -673,11 +753,13 @@ namespace ProcBell
                 {
                     _settingsForm.WindowState = FormWindowState.Normal;
                 }
+                _settingsForm.BringToFront();
                 _settingsForm.Activate();
+                NativeMethods.TryBringToFront(_settingsForm.Handle);
                 return;
             }
 
-            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp);
+            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp, delegate { return _paused; });
             _settingsForm.FormClosed += delegate
             {
                 SoundHelper.StopPreview();
@@ -687,6 +769,8 @@ namespace ProcBell
                 NativeMethods.TrimMemory();
             };
             _settingsForm.Show();
+            _settingsForm.Activate();
+            NativeMethods.TryBringToFront(_settingsForm.Handle);
         }
 
         private void OnConfigUpdated()
@@ -698,7 +782,7 @@ namespace ProcBell
 
         private void OnCheckTick(object sender, EventArgs e)
         {
-            if (_config.Alarms.Count == 0 || _config.RegisteredApps.Count == 0)
+            if (_paused || _config.Alarms.Count == 0 || _config.RegisteredApps.Count == 0)
             {
                 return;
             }
@@ -760,7 +844,7 @@ namespace ProcBell
 
         private void TriggerAlarm(AlarmItem alarm)
         {
-            AlertForm alert = new AlertForm(alarm, _appIcon, _config.Volume);
+            AlertForm alert = new AlertForm(alarm, _appIcon, alarm.GetEffectiveVolume(_config));
             alert.FormClosed += delegate
             {
                 NativeMethods.TrimMemory();
@@ -776,9 +860,17 @@ namespace ProcBell
             _checkTimer.Stop();
             _checkTimer.Dispose();
 
+            if (_showWaitHandle != null) _showWaitHandle.Unregister(null);
+            if (_showEvent != null) _showEvent.Dispose();
+
             if (_settingsForm != null && !_settingsForm.IsDisposed)
             {
                 _settingsForm.Close();
+            }
+
+            if (_marshalControl != null && !_marshalControl.IsDisposed)
+            {
+                _marshalControl.Dispose();
             }
 
             _trayIcon.Visible = false;
@@ -810,6 +902,7 @@ namespace ProcBell
 
         private void AddAppFromRunning()
         {
+            int selfPid = Process.GetCurrentProcess().Id;
             Process[] allProcs = Process.GetProcesses();
             Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -818,10 +911,12 @@ namespace ProcBell
                 Process p = allProcs[i];
                 try
                 {
+                    if (p.Id == selfPid) continue;
                     string title = p.MainWindowTitle;
                     if (!string.IsNullOrWhiteSpace(title))
                     {
                         string pname = p.ProcessName;
+                        if (string.Equals(pname, ConfigStore.AppName, StringComparison.OrdinalIgnoreCase)) continue;
                         if (!map.ContainsKey(pname))
                         {
                             map[pname] = title;
@@ -871,6 +966,22 @@ namespace ProcBell
                 if (string.Equals(_config.Alarms[i].TargetApp, app, StringComparison.OrdinalIgnoreCase))
                 {
                     _config.Alarms[i].TargetApp = "ALL";
+                }
+            }
+            SaveAndRefresh();
+        }
+
+        private void RemoveSound(SoundItem sound)
+        {
+            _config.RegisteredSounds.Remove(sound);
+            for (int i = 0; i < _config.Alarms.Count; i++)
+            {
+                AlarmItem a = _config.Alarms[i];
+                if (!string.Equals(a.SoundType, "Preset", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(a.SoundValue, sound.FilePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    a.SoundType = "Preset";
+                    a.SoundValue = Chimes.Default;
                 }
             }
             SaveAndRefresh();
