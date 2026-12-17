@@ -1,0 +1,1390 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace ProcBell
+{
+    internal sealed class ThemePalette
+    {
+        public bool IsDark;
+        public Color Bg;
+        public Color SidebarBg;
+        public Color Surface;
+        public Color SurfaceHover;
+        public Color NavActiveBg;
+        public Color Border;
+        public Color Ink;
+        public Color Muted;
+        public Color Accent;
+        public Color AccentHover;
+        public Color AccentText;
+        public Color AccentSoft;
+        public Color InputBg;
+        public Color ToggleOff;
+        public Color Dot;
+    }
+
+    internal static class Theme
+    {
+        public static readonly ThemePalette Light = new ThemePalette
+        {
+            IsDark = false,
+            Bg = Color.FromArgb(255, 255, 255),
+            SidebarBg = Color.FromArgb(243, 246, 249),
+            Surface = Color.FromArgb(241, 245, 249),
+            SurfaceHover = Color.FromArgb(224, 242, 238),
+            NavActiveBg = Color.FromArgb(223, 244, 239),
+            Border = Color.FromArgb(226, 232, 240),
+            Ink = Color.FromArgb(24, 41, 58),
+            Muted = Color.FromArgb(91, 112, 131),
+            Accent = Color.FromArgb(0, 118, 112),
+            AccentHover = Color.FromArgb(0, 95, 90),
+            AccentText = Color.FromArgb(0, 112, 108),
+            AccentSoft = Color.FromArgb(219, 244, 237),
+            InputBg = Color.FromArgb(255, 255, 255),
+            ToggleOff = Color.FromArgb(176, 190, 197),
+            Dot = Color.FromArgb(240, 113, 84)
+        };
+
+        public static readonly ThemePalette Dark = new ThemePalette
+        {
+            IsDark = true,
+            Bg = Color.FromArgb(26, 31, 38),
+            SidebarBg = Color.FromArgb(20, 24, 30),
+            Surface = Color.FromArgb(36, 43, 53),
+            SurfaceHover = Color.FromArgb(47, 57, 70),
+            NavActiveBg = Color.FromArgb(24, 56, 55),
+            Border = Color.FromArgb(48, 57, 70),
+            Ink = Color.FromArgb(237, 242, 247),
+            Muted = Color.FromArgb(154, 167, 184),
+            Accent = Color.FromArgb(17, 134, 127),
+            AccentHover = Color.FromArgb(22, 158, 150),
+            AccentText = Color.FromArgb(77, 212, 200),
+            AccentSoft = Color.FromArgb(24, 58, 56),
+            InputBg = Color.FromArgb(34, 41, 51),
+            ToggleOff = Color.FromArgb(74, 86, 102),
+            Dot = Color.FromArgb(246, 135, 104)
+        };
+
+        public static string Mode = "System";
+
+        public static bool IsDark
+        {
+            get
+            {
+                if (string.Equals(Mode, "Dark", StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.Equals(Mode, "Light", StringComparison.OrdinalIgnoreCase)) return false;
+                return NativeMethods.IsWindowsDarkMode();
+            }
+        }
+
+        public static ThemePalette Current
+        {
+            get { return IsDark ? Dark : Light; }
+        }
+
+        public static void ApplyMenuTheme(ContextMenuStrip menu)
+        {
+            ThemePalette p = Current;
+            menu.BackColor = p.Bg;
+            menu.ForeColor = p.Ink;
+            menu.Renderer = new ToolStripProfessionalRenderer(new MenuColors(p));
+            foreach (ToolStripItem item in menu.Items)
+            {
+                item.ForeColor = p.Ink;
+                item.BackColor = p.Bg;
+            }
+        }
+
+        private sealed class MenuColors : ProfessionalColorTable
+        {
+            private readonly ThemePalette _p;
+            public MenuColors(ThemePalette p) { _p = p; UseSystemColors = false; }
+            public override Color ToolStripDropDownBackground { get { return _p.Bg; } }
+            public override Color ImageMarginGradientBegin { get { return _p.Bg; } }
+            public override Color ImageMarginGradientMiddle { get { return _p.Bg; } }
+            public override Color ImageMarginGradientEnd { get { return _p.Bg; } }
+            public override Color MenuBorder { get { return _p.Border; } }
+            public override Color MenuItemBorder { get { return _p.NavActiveBg; } }
+            public override Color MenuItemSelected { get { return _p.NavActiveBg; } }
+            public override Color SeparatorDark { get { return _p.Border; } }
+            public override Color SeparatorLight { get { return _p.Bg; } }
+        }
+    }
+
+    internal class BellWindow : Form
+    {
+        private const int WM_SETTINGCHANGE = 0x001A;
+        protected static readonly Font Body = new Font("Yu Gothic UI", 10f);
+        protected static readonly Font BodyBold = new Font("Yu Gothic UI", 10f, FontStyle.Bold);
+        protected static readonly Font Small = new Font("Yu Gothic UI", 9f);
+        protected static readonly Font Heading = new Font("Yu Gothic UI", 15.5f, FontStyle.Bold);
+        protected static readonly Font SubHeading = new Font("Yu Gothic UI", 11.5f, FontStyle.Bold);
+        protected static readonly Font Clock = new Font("Segoe UI Semibold", 22f);
+
+        private bool _appliedDark;
+
+        protected static ThemePalette Pal { get { return Theme.Current; } }
+
+        protected BellWindow(string title, int width, int height)
+        {
+            SuspendLayout();
+            DoubleBuffered = true;
+            Text = title;
+            Font = Body;
+            ForeColor = Pal.Ink;
+            BackColor = Pal.Bg;
+            ClientSize = new Size(width, height);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyTitleBarTheme();
+        }
+
+        protected void ApplyTitleBarTheme()
+        {
+            _appliedDark = Theme.IsDark;
+            if (IsHandleCreated)
+            {
+                NativeMethods.TrySetDarkTitleBar(Handle, _appliedDark);
+            }
+        }
+
+        protected virtual void OnSystemThemeChanged()
+        {
+            ApplyTitleBarTheme();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == WM_SETTINGCHANGE &&
+                string.Equals(Theme.Mode, "System", StringComparison.OrdinalIgnoreCase))
+            {
+                bool nowDark = Theme.IsDark;
+                if (nowDark != _appliedDark)
+                {
+                    OnSystemThemeChanged();
+                }
+            }
+        }
+
+        protected static Label Caption(Control parent, string text, int x, int y, int w, int h, Font font = null, Color? color = null)
+        {
+            Label label = new Label
+            {
+                Text = text,
+                Bounds = new Rectangle(x, y, w, h),
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                BackColor = Color.Transparent,
+                Font = font ?? Body,
+                ForeColor = color ?? (font == null ? Pal.Muted : Pal.Ink)
+            };
+            parent.Controls.Add(label);
+            return label;
+        }
+
+        protected static Button ActionButton(Control parent, string text, int x, int y, int w, Action click, bool primary = false, int height = 36)
+        {
+            ThemePalette p = Pal;
+            FlatBtn b = new FlatBtn
+            {
+                Text = text,
+                Bounds = new Rectangle(x, y, w, height),
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                Font = Body,
+                BackColor = primary ? p.Accent : p.Surface,
+                ForeColor = primary ? Color.White : p.Ink
+            };
+            b.FlatAppearance.BorderSize = 0;
+            b.FlatAppearance.MouseOverBackColor = primary ? p.AccentHover : p.SurfaceHover;
+            b.FlatAppearance.MouseDownBackColor = primary ? p.AccentHover : p.NavActiveBg;
+            b.Click += delegate { click(); };
+            parent.Controls.Add(b);
+            return b;
+        }
+
+        protected static CheckBox ToggleSwitch(Control parent, int x, int y, bool initial, string accessibleName, Action<bool> onChanged)
+        {
+            CheckBox toggle = new CheckBox
+            {
+                Checked = initial,
+                Cursor = Cursors.Hand,
+                Bounds = new Rectangle(x, y, 54, 32),
+                AccessibleName = accessibleName
+            };
+            toggle.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                ThemePalette p = Pal;
+                Graphics g = e.Graphics;
+                g.Clear(toggle.Parent != null ? toggle.Parent.BackColor : p.Bg);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.ScaleTransform(toggle.Width / 54f, toggle.Height / 32f);
+                using (Pen track = new Pen(toggle.Checked ? p.Accent : p.ToggleOff, 22))
+                {
+                    track.StartCap = track.EndCap = LineCap.Round;
+                    g.DrawLine(track, 16, 16, 38, 16);
+                }
+                g.FillEllipse(Brushes.White, toggle.Checked ? 29 : 8, 7.5f, 17, 17);
+                if (toggle.Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(1, 1, 52, 30));
+            };
+            toggle.CheckedChanged += delegate { onChanged(toggle.Checked); };
+            parent.Controls.Add(toggle);
+            return toggle;
+        }
+
+        protected static void Dial(Control parent, int x, int y)
+        {
+            Panel dial = new Panel { Bounds = new Rectangle(x, y, 96, 96), BackColor = Color.Transparent };
+            dial.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                ThemePalette p = Pal;
+                Graphics g = e.Graphics;
+                g.ScaleTransform(dial.Width / 96f, dial.Height / 96f);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Brush brush = new SolidBrush(p.AccentSoft))
+                using (Brush dot = new SolidBrush(p.Dot))
+                using (Pen hand = new Pen(p.IsDark ? p.AccentText : p.Accent, 5))
+                {
+                    hand.StartCap = hand.EndCap = LineCap.Round;
+                    g.FillEllipse(brush, 4, 4, 88, 88);
+                    g.DrawArc(hand, 16, 16, 64, 64, -55, 290);
+                    g.DrawLines(hand, new[] { new Point(48, 29), new Point(48, 49), new Point(62, 57) });
+                    g.FillEllipse(dot, 42, 10, 12, 12);
+                }
+            };
+            parent.Controls.Add(dial);
+        }
+
+        protected static TextBox ThemedTextBox(Control parent, string text, int x, int y, int w, int h = 34)
+        {
+            ThemePalette p = Pal;
+            Panel frame = new Panel
+            {
+                Bounds = new Rectangle(x, y, w, h),
+                BackColor = p.InputBg
+            };
+            frame.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Pal.Border, 1))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, frame.Width - 1, frame.Height - 1);
+                }
+            };
+            TextBox box = new TextBox
+            {
+                Text = text,
+                BorderStyle = BorderStyle.None,
+                BackColor = p.InputBg,
+                ForeColor = p.Ink,
+                Font = Body,
+                Bounds = new Rectangle(10, 7, w - 20, h - 14),
+                Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
+            };
+            frame.Controls.Add(box);
+            parent.Controls.Add(frame);
+            return box;
+        }
+
+        protected static ComboBox ThemedComboBox(Control parent, int x, int y, int w)
+        {
+            ThemePalette p = Pal;
+            ModernComboBox box = new ModernComboBox
+            {
+                Bounds = new Rectangle(x, y, w, 34),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                FlatStyle = FlatStyle.Flat,
+                ItemHeight = 26,
+                Font = Body,
+                BackColor = p.InputBg,
+                ForeColor = p.Ink
+            };
+            box.DrawItem += delegate(object sender, DrawItemEventArgs e)
+            {
+                if (e.Index < 0) return;
+                ThemePalette cur = Pal;
+                bool selected = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+                Color bg = selected ? cur.NavActiveBg : cur.InputBg;
+                Color fg = selected ? (cur.IsDark ? Color.White : cur.AccentText) : cur.Ink;
+                using (Brush b = new SolidBrush(bg)) e.Graphics.FillRectangle(b, e.Bounds);
+                string txt = box.GetItemText(box.Items[e.Index]);
+                TextRenderer.DrawText(e.Graphics, txt, box.Font,
+                    new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 12, e.Bounds.Height),
+                    fg, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            };
+            parent.Controls.Add(box);
+            return box;
+        }
+
+        internal sealed class FlatBtn : Button
+        {
+            protected override bool ShowFocusCues { get { return false; } }
+            public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
+        }
+
+        private sealed class ModernComboBox : ComboBox
+        {
+            private const int WM_PAINT = 0x000F;
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+                if (m.Msg == WM_PAINT)
+                {
+                    ThemePalette p = Theme.Current;
+                    using (Graphics g = Graphics.FromHwnd(Handle))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        int btnW = 28;
+                        Rectangle arrowRect = new Rectangle(Width - btnW, 1, btnW - 1, Height - 2);
+                        using (Brush bg = new SolidBrush(p.InputBg))
+                        {
+                            g.FillRectangle(bg, arrowRect);
+                        }
+                        // Cover native inner frame lines
+                        using (Pen inner = new Pen(p.InputBg, 2))
+                        {
+                            g.DrawRectangle(inner, 1, 1, Width - 3, Height - 3);
+                        }
+                        using (Pen border = new Pen(p.Border, 1))
+                        {
+                            g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                        }
+                        float cx = Width - btnW / 2f;
+                        float cy = Height / 2f + 1f;
+                        using (Pen chevron = new Pen(p.Muted, 1.6f))
+                        {
+                            chevron.StartCap = chevron.EndCap = LineCap.Round;
+                            chevron.LineJoin = LineJoin.Round;
+                            g.DrawLines(chevron, new[] {
+                                new PointF(cx - 4.5f, cy - 2.5f),
+                                new PointF(cx, cy + 2f),
+                                new PointF(cx + 4.5f, cy - 2.5f)
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal sealed partial class SettingsForm : BellWindow
+    {
+        private readonly AppConfig _config;
+        private readonly Action _onSave;
+        private readonly Panel _sidebar = new Panel();
+        private readonly Panel _divider = new Panel();
+        private readonly Panel _page = new Panel();
+        private readonly Panel _brandLogo = new Panel();
+        private readonly Label _brandTitle = new Label();
+        private readonly Label _sidebarStatus = new Label();
+        private readonly FlatBtn _hideButton = new FlatBtn();
+        private readonly Button[] _tabs = new Button[4];
+        private int _section;
+
+        public SettingsForm(AppConfig config, Icon appIcon, Action onSave) : base("ProcBell", 792, 520)
+        {
+            _config = config;
+            _onSave = onSave;
+            Theme.Mode = _config.ThemeMode;
+            Icon = appIcon;
+            StartPosition = FormStartPosition.CenterScreen;
+
+            // Left sidebar
+            _sidebar.Bounds = new Rectangle(0, 0, 192, 520);
+            Controls.Add(_sidebar);
+
+            _brandLogo.Bounds = new Rectangle(18, 22, 26, 26);
+            _brandLogo.BackColor = Color.Transparent;
+            _brandLogo.Paint += PaintBrandBadge;
+            _sidebar.Controls.Add(_brandLogo);
+
+            _brandTitle.Text = "ProcBell";
+            _brandTitle.Font = Heading;
+            _brandTitle.Bounds = new Rectangle(52, 16, 128, 36);
+            _brandTitle.TextAlign = ContentAlignment.MiddleLeft;
+            _brandTitle.BackColor = Color.Transparent;
+            _sidebar.Controls.Add(_brandTitle);
+
+            string[] names = { "アラーム", "対象アプリ", "サウンド", "設定" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                int index = i;
+                FlatBtn tab = new FlatBtn
+                {
+                    Text = names[i],
+                    Bounds = new Rectangle(12, 76 + i * 44, 168, 38),
+                    Cursor = Cursors.Hand,
+                    FlatStyle = FlatStyle.Flat,
+                    UseVisualStyleBackColor = false,
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(38, 0, 8, 0),
+                    Font = Body
+                };
+                tab.FlatAppearance.BorderSize = 0;
+                tab.Paint += delegate(object sender, PaintEventArgs e) { PaintNavTab(tab, index, e.Graphics); };
+                tab.Click += delegate
+                {
+                    SoundHelper.StopPreview();
+                    _section = index;
+                    RefreshUI();
+                };
+                _sidebar.Controls.Add(tab);
+                _tabs[i] = tab;
+            }
+
+            _sidebarStatus.Bounds = new Rectangle(18, 434, 158, 22);
+            _sidebarStatus.Font = Small;
+            _sidebarStatus.TextAlign = ContentAlignment.MiddleLeft;
+            _sidebarStatus.BackColor = Color.Transparent;
+            _sidebarStatus.AutoEllipsis = true;
+            _sidebar.Controls.Add(_sidebarStatus);
+
+            _hideButton.Text = "トレイにしまう";
+            _hideButton.Bounds = new Rectangle(12, 464, 168, 38);
+            _hideButton.Cursor = Cursors.Hand;
+            _hideButton.FlatStyle = FlatStyle.Flat;
+            _hideButton.FlatAppearance.BorderSize = 0;
+            _hideButton.UseVisualStyleBackColor = false;
+            _hideButton.TextAlign = ContentAlignment.MiddleLeft;
+            _hideButton.Padding = new Padding(38, 0, 8, 0);
+            _hideButton.Font = Small;
+            _hideButton.Paint += PaintHideButton;
+            _hideButton.Click += delegate { Close(); };
+            _sidebar.Controls.Add(_hideButton);
+
+            _divider.Bounds = new Rectangle(192, 0, 1, 520);
+            Controls.Add(_divider);
+
+            _page.Bounds = new Rectangle(193, 0, 599, 520);
+            Controls.Add(_page);
+
+            ResumeLayout(true);
+            RefreshUI();
+        }
+
+        protected override void OnSystemThemeChanged()
+        {
+            base.OnSystemThemeChanged();
+            RefreshUI();
+        }
+
+        private void PaintBrandBadge(object sender, PaintEventArgs e)
+        {
+            ThemePalette p = Pal;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.ScaleTransform(_brandLogo.Width / 26f, _brandLogo.Height / 26f);
+            using (GraphicsPath path = RoundedRect(0, 0, 26, 26, 7))
+            using (Brush bg = new SolidBrush(p.Accent))
+            {
+                g.FillPath(bg, path);
+            }
+            // Minimalist white bell glyph
+            using (GraphicsPath bell = new GraphicsPath())
+            {
+                bell.AddArc(8.5f, 6.2f, 9f, 9f, 180, 180);
+                bell.AddLine(17.5f, 10.7f, 19.2f, 16.8f);
+                bell.AddLine(19.2f, 16.8f, 6.8f, 16.8f);
+                bell.CloseFigure();
+                g.FillPath(Brushes.White, bell);
+            }
+            g.FillEllipse(Brushes.White, 11.4f, 4.5f, 3.2f, 3.2f);
+            g.FillPie(Brushes.White, 10.5f, 15.8f, 5f, 5f, 0, 180);
+        }
+
+        private void PaintHideButton(object sender, PaintEventArgs e)
+        {
+            ThemePalette p = Pal;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.ScaleTransform(_hideButton.Width / 168f, _hideButton.Height / 38f);
+            using (Pen pen = new Pen(p.Muted, 1.6f))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                // Downward arrow into tray
+                g.DrawLine(pen, 23, 11, 23, 21);
+                g.DrawLines(pen, new[] { new PointF(19.5f, 17.5f), new PointF(23, 21), new PointF(26.5f, 17.5f) });
+                g.DrawLines(pen, new[] { new PointF(16, 21), new PointF(16, 25), new PointF(30, 25), new PointF(30, 21) });
+            }
+        }
+
+        private void PaintNavTab(Button tab, int index, Graphics g)
+        {
+            ThemePalette p = Pal;
+            bool active = index == _section;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float sx = tab.Width / 168f;
+            float sy = tab.Height / 38f;
+            g.ScaleTransform(sx, sy);
+
+            if (active)
+            {
+                using (Brush bar = new SolidBrush(p.Accent))
+                {
+                    g.FillRectangle(bar, 0, 8, 3.5f, 22);
+                }
+            }
+
+            Color iconColor = active ? p.AccentText : p.Muted;
+            using (Pen pen = new Pen(iconColor, 1.7f))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                pen.LineJoin = LineJoin.Round;
+                if (index == 0)
+                {
+                    // Clock icon
+                    g.DrawEllipse(pen, 15, 11, 16, 16);
+                    g.DrawLines(pen, new[] { new PointF(23, 15), new PointF(23, 19.5f), new PointF(26.5f, 21.5f) });
+                }
+                else if (index == 1)
+                {
+                    // App window icon
+                    g.DrawRectangle(pen, 15, 12, 16, 14);
+                    g.DrawLine(pen, 15, 16.5f, 31, 16.5f);
+                }
+                else if (index == 2)
+                {
+                    // Sound wave / speaker icon
+                    g.DrawPolygon(pen, new[] {
+                        new PointF(15.5f, 17f), new PointF(18.5f, 17f),
+                        new PointF(22.5f, 13.5f), new PointF(22.5f, 24.5f),
+                        new PointF(18.5f, 21f), new PointF(15.5f, 21f)
+                    });
+                    g.DrawArc(pen, 23.5f, 15.5f, 5f, 7f, -55, 110);
+                    g.DrawArc(pen, 25f, 13f, 6.5f, 12f, -55, 110);
+                }
+                else
+                {
+                    // Sliders / settings icon
+                    g.DrawLine(pen, 15, 15, 31, 15);
+                    g.DrawLine(pen, 15, 23, 31, 23);
+                    using (Brush fill = new SolidBrush(active ? p.NavActiveBg : p.SidebarBg))
+                    {
+                        g.FillEllipse(fill, 18, 12.5f, 5, 5);
+                        g.DrawEllipse(pen, 18, 12.5f, 5, 5);
+                        g.FillEllipse(fill, 23.5f, 20.5f, 5, 5);
+                        g.DrawEllipse(pen, 23.5f, 20.5f, 5, 5);
+                    }
+                }
+            }
+        }
+
+        private static GraphicsPath RoundedRect(float x, float y, float w, float h, float r)
+        {
+            float d = r * 2;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        private void RefreshUI()
+        {
+            Theme.Mode = _config.ThemeMode;
+            ApplyTitleBarTheme();
+            ThemePalette p = Pal;
+
+            BackColor = p.Bg;
+            ForeColor = p.Ink;
+            _sidebar.BackColor = p.SidebarBg;
+            _brandTitle.ForeColor = p.Ink;
+            _brandLogo.Invalidate();
+            _divider.BackColor = p.Border;
+            _page.BackColor = p.Bg;
+
+            int enabledCount = _config.Alarms.Count(a => a.Enabled);
+            _sidebarStatus.ForeColor = p.Muted;
+            _sidebarStatus.Text = enabledCount > 0
+                ? string.Format("有効アラーム {0} 件", enabledCount)
+                : "有効アラーム なし";
+
+            _hideButton.BackColor = p.Surface;
+            _hideButton.ForeColor = p.Muted;
+            _hideButton.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
+            _hideButton.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
+            _hideButton.Invalidate();
+
+            for (int i = 0; i < _tabs.Length; i++)
+            {
+                bool active = i == _section;
+                _tabs[i].BackColor = active ? p.NavActiveBg : p.SidebarBg;
+                _tabs[i].ForeColor = active ? p.AccentText : p.Muted;
+                _tabs[i].Font = active ? BodyBold : Body;
+                _tabs[i].FlatAppearance.MouseOverBackColor = active ? p.NavActiveBg : p.SurfaceHover;
+                _tabs[i].FlatAppearance.MouseDownBackColor = p.NavActiveBg;
+                _tabs[i].Invalidate();
+            }
+
+            _page.SuspendLayout();
+            while (_page.Controls.Count > 0) _page.Controls[0].Dispose();
+
+            Panel content = new Panel { Size = new Size(599, 520), BackColor = p.Bg };
+            Panel list = new Panel
+            {
+                Bounds = new Rectangle(28, 82, 546, 418),
+                AutoScroll = true,
+                BackColor = p.Bg
+            };
+            list.HandleCreated += delegate { NativeMethods.TrySetDarkScrollbar(list.Handle, p.IsDark); };
+            content.Controls.Add(list);
+
+            if (_section == 0) Alarms(content, list);
+            else if (_section == 1) Apps(content, list);
+            else if (_section == 2) Sounds(content, list);
+            else Settings(content, list);
+
+            float scale = _page.Width / 599f;
+            if (Math.Abs(scale - 1f) > 0.001f)
+            {
+                content.Scale(new SizeF(scale, scale));
+            }
+            _page.Controls.Add(content);
+            _page.ResumeLayout(true);
+        }
+
+        private static Panel Row(Panel list, int height)
+        {
+            Panel row = new Panel
+            {
+                Bounds = new Rectangle(0, list.Controls.Count * height, 522, height),
+                BackColor = Pal.Bg
+            };
+            row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Pal.Border });
+            list.Controls.Add(row);
+            return row;
+        }
+
+        private void Alarms(Panel content, Panel list)
+        {
+            bool needsApp = _config.RegisteredApps.Count == 0;
+            Caption(content, "アラーム", 28, 22, 140, 38, Heading);
+            Label count = Caption(content, needsApp ? "" :
+                _config.Alarms.Count(a => a.Enabled) + " 件がオン", 150, 26, 220, 32);
+            ActionButton(content, needsApp ? "対象アプリを登録" : "＋  アラームを追加",
+                408, 24, 162, delegate
+                {
+                    if (needsApp) _tabs[1].PerformClick();
+                    else Edit(new AlarmItem());
+                }, true);
+
+            if (_config.Alarms.Count == 0)
+            {
+                Dial(list, 225, 58);
+                Caption(list, needsApp ? "作業中だけ、時刻をお知らせ" : "最初のアラームを設定しましょう",
+                    0, 174, 546, 38, Heading).TextAlign = ContentAlignment.MiddleCenter;
+                Caption(list, needsApp ? "まずは、作業に使うアプリを選んでください。" :
+                    "登録したアプリが起動しているときだけ鳴ります。", 0, 218, 546, 30).TextAlign = ContentAlignment.MiddleCenter;
+                return;
+            }
+
+            foreach (AlarmItem alarm in _config.Alarms.OrderBy(a => a.Hour).ThenBy(a => a.Minute))
+            {
+                Panel row = Row(list, 82);
+                Label clock = Caption(row, string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute),
+                    0, 10, 104, 58, Clock, alarm.Enabled ? Pal.Ink : Pal.Muted);
+                string target = alarm.TargetApp == "ALL" ? "登録アプリのいずれか" : alarm.TargetApp;
+                Caption(row, alarm.GetDaysText() + "　" + target, 108, 13, 214, 26, Body);
+                Caption(row, SoundHelper.GetDisplayLabel(_config, alarm.SoundType, alarm.SoundValue)
+                    + (string.IsNullOrWhiteSpace(alarm.Label) ? "" : "　" + alarm.Label), 108, 41, 214, 24, Small, Pal.Muted);
+
+                ToggleSwitch(row, 328, 24, alarm.Enabled, clock.Text + " のアラーム", delegate(bool on)
+                {
+                    alarm.Enabled = on;
+                    clock.ForeColor = on ? Pal.Ink : Pal.Muted;
+                    int enabledCount = _config.Alarms.Count(a => a.Enabled);
+                    if (!needsApp) count.Text = enabledCount + " 件がオン";
+                    _sidebarStatus.Text = enabledCount > 0
+                        ? string.Format("有効アラーム {0} 件", enabledCount)
+                        : "有効アラーム なし";
+                    if (_onSave != null) _onSave();
+                });
+
+                ActionButton(row, "編集", 392, 22, 60, delegate { Edit(alarm); });
+                ActionButton(row, "削除", 460, 22, 60, delegate
+                {
+                    if (!Confirm("このアラームを削除しますか？")) return;
+                    _config.Alarms.Remove(alarm);
+                    SaveAndRefresh();
+                });
+            }
+        }
+
+        private bool Confirm(string message)
+        {
+            return MessageBox.Show(this, message, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        private void Edit(AlarmItem alarm)
+        {
+            using (AlarmEditForm editor = new AlarmEditForm(alarm, _config))
+            {
+                if (editor.ShowDialog(this) != DialogResult.OK) return;
+                if (!_config.Alarms.Contains(alarm)) _config.Alarms.Add(alarm);
+                SaveAndRefresh();
+            }
+        }
+
+        private void Apps(Panel content, Panel list)
+        {
+            Caption(content, "対象アプリ", 28, 22, 160, 38, Heading);
+            ActionButton(content, ".exe から追加", 242, 24, 132, AddAppFromExe);
+            ActionButton(content, "起動中のアプリから追加", 382, 24, 188, AddAppFromRunning, true);
+
+            if (_config.RegisteredApps.Count == 0)
+            {
+                Caption(list, "監視するアプリがまだ登録されていません。", 4, 36, 514, 30, SubHeading);
+                Caption(list, "作業に使うアプリを起動して、右上のボタンから追加してください。", 4, 70, 514, 28);
+                return;
+            }
+
+            foreach (string app in _config.RegisteredApps)
+            {
+                Panel row = Row(list, 60);
+                Caption(row, app, 4, 10, 424, 40, Body);
+                ActionButton(row, "削除", 442, 12, 78, delegate
+                {
+                    if (Confirm(app + " を削除しますか？\nこのアプリ専用のアラームは「登録アプリのいずれか」に変わります。"))
+                        RemoveApp(app);
+                });
+            }
+        }
+
+        private void Sounds(Panel content, Panel list)
+        {
+            Caption(content, "サウンド", 28, 22, 160, 38, Heading);
+            ActionButton(content, "停止", 336, 24, 76, SoundHelper.StopPreview);
+            ActionButton(content, "＋  WAV を追加", 420, 24, 150, AddRegisteredWav, true);
+
+            string[] details = { "軽快で短い木の響き" };
+            for (int i = 0; i < Chimes.Keys.Length; i++)
+            {
+                string key = Chimes.Keys[i];
+                Panel row = Row(list, 62);
+                Caption(row, Chimes.Names[i], 4, 11, 132, 40, BodyBold, Pal.AccentText);
+                Caption(row, details[i], 140, 11, 276, 40);
+                ActionButton(row, "▶  試聴", 426, 13, 94, delegate { SoundHelper.TestSound("Preset", key, _config.Volume); });
+            }
+
+            foreach (SoundItem sound in _config.RegisteredSounds)
+            {
+                Panel row = Row(list, 64);
+                Caption(row, sound.Name, 4, 6, 330, 24, Body);
+                Caption(row, sound.FilePath, 4, 32, 330, 24, Small, Pal.Muted);
+                ActionButton(row, "▶  試聴", 346, 14, 88, delegate { SoundHelper.TestSound("Wav", sound.FilePath, _config.Volume); });
+                ActionButton(row, "削除", 442, 14, 78, delegate
+                {
+                    if (!Confirm("この音を一覧から削除しますか？\n設定済みのアラームでは引き続き使えます。")) return;
+                    _config.RegisteredSounds.Remove(sound);
+                    SaveAndRefresh();
+                });
+            }
+        }
+
+        private void Settings(Panel content, Panel list)
+        {
+            ThemePalette p = Pal;
+            Caption(content, "設定", 28, 22, 160, 38, Heading);
+
+            // Section 1: Theme
+            Caption(list, "外観テーマ", 2, 2, 300, 26, SubHeading);
+            Caption(list, "Windows のライト／ダーク設定に連動するか、好みの表示に固定できます。", 2, 28, 518, 22, Small, Pal.Muted);
+
+            string[] modes = { "System", "Light", "Dark" };
+            string[] titles = { "システム設定", "ライト", "ダーク" };
+            string[] descs = { "Windows に連動", "常に明るく表示", "常に暗く表示" };
+
+            for (int i = 0; i < modes.Length; i++)
+            {
+                string mode = modes[i];
+                string title = titles[i];
+                string desc = descs[i];
+                bool selected = string.Equals(_config.ThemeMode, mode, StringComparison.OrdinalIgnoreCase);
+
+                Panel card = new Panel
+                {
+                    Bounds = new Rectangle(2 + i * 176, 58, 166, 80),
+                    BackColor = selected ? p.NavActiveBg : p.Surface,
+                    Cursor = Cursors.Hand
+                };
+                card.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    Graphics g = e.Graphics;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    Color borderColor = selected ? p.Accent : p.Border;
+                    float borderWidth = selected ? 2f : 1f;
+                    using (Pen pen = new Pen(borderColor, borderWidth))
+                    {
+                        g.DrawRectangle(pen, borderWidth / 2f, borderWidth / 2f,
+                            card.Width - borderWidth, card.Height - borderWidth);
+                    }
+
+                    // Mini theme preview swatch
+                    int sw = 28, sh = 17, sx = 14, sy = 12;
+                    if (mode == "System")
+                    {
+                        using (Brush lb = new SolidBrush(Theme.Light.Bg))
+                        using (Brush db = new SolidBrush(Theme.Dark.Bg))
+                        using (Pen bp = new Pen(p.Border))
+                        {
+                            g.FillRectangle(lb, sx, sy, sw / 2, sh);
+                            g.FillRectangle(db, sx + sw / 2, sy, sw / 2, sh);
+                            g.DrawRectangle(bp, sx, sy, sw, sh);
+                        }
+                    }
+                    else
+                    {
+                        ThemePalette target = mode == "Dark" ? Theme.Dark : Theme.Light;
+                        using (Brush sb = new SolidBrush(target.SidebarBg))
+                        using (Brush mb = new SolidBrush(target.Bg))
+                        using (Pen bp = new Pen(target.Border))
+                        {
+                            g.FillRectangle(sb, sx, sy, 9, sh);
+                            g.FillRectangle(mb, sx + 9, sy, sw - 9, sh);
+                            g.DrawRectangle(bp, sx, sy, sw, sh);
+                        }
+                    }
+
+                    if (selected)
+                    {
+                        using (Brush ab = new SolidBrush(p.Accent))
+                        {
+                            g.FillEllipse(ab, card.Width - 24, 12, 12, 12);
+                        }
+                        using (Pen wp = new Pen(Color.White, 1.8f))
+                        {
+                            wp.StartCap = wp.EndCap = LineCap.Round;
+                            g.DrawLines(wp, new[] {
+                                new PointF(card.Width - 21f, 18f),
+                                new PointF(card.Width - 18.8f, 20.2f),
+                                new PointF(card.Width - 15f, 15.8f)
+                            });
+                        }
+                    }
+                };
+
+                Action selectMode = delegate
+                {
+                    if (string.Equals(_config.ThemeMode, mode, StringComparison.OrdinalIgnoreCase)) return;
+                    _config.ThemeMode = mode;
+                    Theme.Mode = mode;
+                    SaveAndRefresh();
+                };
+
+                Label lTitle = Caption(card, title, 12, 35, 142, 22, BodyBold, selected ? p.AccentText : p.Ink);
+                Label lDesc = Caption(card, desc, 12, 55, 142, 18, Small, p.Muted);
+                lTitle.Cursor = lDesc.Cursor = Cursors.Hand;
+                card.Click += delegate { selectMode(); };
+                lTitle.Click += delegate { selectMode(); };
+                lDesc.Click += delegate { selectMode(); };
+                list.Controls.Add(card);
+            }
+
+            // Divider
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 152, 518, 1), BackColor = p.Border });
+
+            // Section 2: Volume
+            Caption(list, "アラーム音量", 2, 166, 300, 26, SubHeading);
+            Panel volCard = new Panel
+            {
+                Bounds = new Rectangle(2, 198, 518, 62),
+                BackColor = p.Surface
+            };
+            Label volPct = Caption(volCard, _config.Volume + "%", 342, 15, 56, 32, BodyBold, p.Ink);
+            volPct.TextAlign = ContentAlignment.MiddleRight;
+            VolumeSlider slider = new VolumeSlider(_config.Volume)
+            {
+                Bounds = new Rectangle(16, 15, 320, 32)
+            };
+            slider.ValueChanged += delegate(int v)
+            {
+                _config.Volume = v;
+                volPct.Text = v + "%";
+            };
+            slider.ValueCommitted += delegate(int v)
+            {
+                _config.Volume = v;
+                if (_onSave != null) _onSave();
+            };
+            volCard.Controls.Add(slider);
+            Button testBtn = ActionButton(volCard, "▶  試聴", 410, 13, 92, delegate
+            {
+                SoundHelper.TestSound("Preset", Chimes.Default, _config.Volume);
+            });
+            testBtn.BackColor = p.Bg;
+            list.Controls.Add(volCard);
+
+            // Divider
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 274, 518, 1), BackColor = p.Border });
+
+            // Section 3: Startup
+            Caption(list, "スタートアップ", 2, 288, 300, 26, SubHeading);
+            Panel startCard = new Panel
+            {
+                Bounds = new Rectangle(2, 320, 518, 62),
+                BackColor = p.Surface
+            };
+            Caption(startCard, "Windows 起動時に自動起動する", 16, 9, 420, 22, BodyBold, p.Ink);
+            Caption(startCard, "ログイン時に ProcBell をタスクトレイへ静かに常駐させます。", 16, 33, 420, 20, Small, p.Muted);
+            ToggleSwitch(startCard, 448, 15, ConfigStore.IsStartupEnabled(),
+                "Windows 起動時に自動起動する", delegate(bool enabled)
+                {
+                    ConfigStore.SetStartup(enabled);
+                });
+            list.Controls.Add(startCard);
+
+            // About
+            string sysState = NativeMethods.IsWindowsDarkMode() ? "ダーク" : "ライト";
+            Caption(list, "ProcBell v0.1.0   ・   現在の Windows テーマ: " + sysState, 2, 392, 518, 22, Small, p.Muted);
+        }
+    }
+
+    internal sealed class VolumeSlider : Control
+    {
+        private int _value;
+        private bool _dragging;
+
+        public event Action<int> ValueChanged;
+        public event Action<int> ValueCommitted;
+
+        public int Value
+        {
+            get { return _value; }
+            set
+            {
+                int next = Math.Max(0, Math.Min(100, value));
+                if (next == _value) return;
+                _value = next;
+                Invalidate();
+                if (ValueChanged != null) ValueChanged(_value);
+            }
+        }
+
+        public VolumeSlider(int initial)
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable, true);
+            _value = Math.Max(0, Math.Min(100, initial));
+            Cursor = Cursors.Hand;
+            AccessibleName = "アラーム音量";
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            ThemePalette p = Theme.Current;
+            Graphics g = e.Graphics;
+            g.Clear(Parent != null ? Parent.BackColor : p.Surface);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            float pad = 10f;
+            float trackW = Math.Max(1f, Width - pad * 2);
+            float cy = Height / 2f;
+            float knobX = pad + trackW * (_value / 100f);
+
+            using (Pen bgTrack = new Pen(p.ToggleOff, 6f))
+            {
+                bgTrack.StartCap = bgTrack.EndCap = LineCap.Round;
+                g.DrawLine(bgTrack, pad, cy, pad + trackW, cy);
+            }
+            if (_value > 0)
+            {
+                using (Pen activeTrack = new Pen(p.Accent, 6f))
+                {
+                    activeTrack.StartCap = activeTrack.EndCap = LineCap.Round;
+                    g.DrawLine(activeTrack, pad, cy, knobX, cy);
+                }
+            }
+
+            float r = 8.5f;
+            using (Pen ring = new Pen(p.Accent, 2f))
+            {
+                g.FillEllipse(Brushes.White, knobX - r, cy - r, r * 2, r * 2);
+                g.DrawEllipse(ring, knobX - r, cy - r, r * 2, r * 2);
+            }
+        }
+
+        private void SetFromX(int x)
+        {
+            float pad = 10f;
+            float trackW = Math.Max(1f, Width - pad * 2);
+            float ratio = (x - pad) / trackW;
+            Value = (int)Math.Round(Math.Max(0f, Math.Min(1f, ratio)) * 100f);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left)
+            {
+                Focus();
+                _dragging = true;
+                SetFromX(e.X);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging) SetFromX(e.X);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_dragging)
+            {
+                _dragging = false;
+                if (ValueCommitted != null) ValueCommitted(_value);
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            Value += e.Delta > 0 ? 5 : -5;
+            if (ValueCommitted != null) ValueCommitted(_value);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            return keyData == Keys.Left || keyData == Keys.Right || base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Left) { Value -= 5; if (ValueCommitted != null) ValueCommitted(_value); e.Handled = true; }
+            else if (e.KeyCode == Keys.Right) { Value += 5; if (ValueCommitted != null) ValueCommitted(_value); e.Handled = true; }
+        }
+    }
+
+    internal sealed class TimeStepper : Panel
+    {
+        public int Hour { get; private set; }
+        public int Minute { get; private set; }
+        private readonly TextBox _hourBox;
+        private readonly TextBox _minuteBox;
+
+        public TimeStepper(int hour, int minute, Font clockFont, Font smallFont)
+        {
+            Hour = Math.Max(0, Math.Min(23, hour));
+            Minute = Math.Max(0, Math.Min(59, minute));
+            ThemePalette p = Theme.Current;
+            BackColor = p.InputBg;
+            Size = new Size(194, 86);
+
+            Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Theme.Current.Border, 1))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                }
+            };
+
+            _hourBox = BuildColumn(8, smallFont, clockFont, true);
+            Label colon = new Label
+            {
+                Text = ":",
+                Font = clockFont,
+                ForeColor = p.Muted,
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Bounds = new Rectangle(87, 18, 20, 48)
+            };
+            Controls.Add(colon);
+            _minuteBox = BuildColumn(108, smallFont, clockFont, false);
+            UpdateBoxes();
+        }
+
+        private TextBox BuildColumn(int x, Font smallFont, Font clockFont, bool isHour)
+        {
+            ThemePalette p = Theme.Current;
+            Button up = StepBtn("▲", x, 3, smallFont, delegate { Step(isHour, 1); });
+            TextBox val = new TextBox
+            {
+                Font = clockFont,
+                ForeColor = p.Ink,
+                BackColor = p.InputBg,
+                BorderStyle = BorderStyle.None,
+                TextAlign = HorizontalAlignment.Center,
+                MaxLength = 2,
+                Bounds = new Rectangle(x, 23, 78, 38)
+            };
+            val.KeyPress += delegate(object sender, KeyPressEventArgs e)
+            {
+                if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar)) e.Handled = true;
+            };
+            val.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Up) { Step(isHour, 1); e.Handled = true; e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Down) { Step(isHour, -1); e.Handled = true; e.SuppressKeyPress = true; }
+            };
+            val.MouseWheel += delegate(object sender, MouseEventArgs e) { Step(isHour, e.Delta > 0 ? 1 : -1); };
+            val.Leave += delegate { CommitBox(val, isHour); };
+            val.TextChanged += delegate
+            {
+                int num;
+                if (int.TryParse(val.Text, out num))
+                {
+                    if (isHour && num >= 0 && num <= 23) Hour = num;
+                    else if (!isHour && num >= 0 && num <= 59) Minute = num;
+                }
+            };
+            Button down = StepBtn("▼", x, 64, smallFont, delegate { Step(isHour, -1); });
+            Controls.Add(up);
+            Controls.Add(val);
+            Controls.Add(down);
+            return val;
+        }
+
+        private void CommitBox(TextBox box, bool isHour)
+        {
+            int num;
+            if (int.TryParse(box.Text, out num))
+            {
+                if (isHour) Hour = Math.Max(0, Math.Min(23, num));
+                else Minute = Math.Max(0, Math.Min(59, num));
+            }
+            UpdateBoxes();
+        }
+
+        private static Button StepBtn(string text, int x, int y, Font font, Action click)
+        {
+            ThemePalette p = Theme.Current;
+            BellWindow.FlatBtn b = new BellWindow.FlatBtn
+            {
+                Text = text,
+                Font = font,
+                Bounds = new Rectangle(x, y, 78, 19),
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                TabStop = false,
+                BackColor = p.InputBg,
+                ForeColor = p.Muted
+            };
+            b.FlatAppearance.BorderSize = 0;
+            b.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
+            b.Click += delegate { click(); };
+            return b;
+        }
+
+        private void Step(bool isHour, int delta)
+        {
+            if (isHour) Hour = (Hour + delta + 24) % 24;
+            else Minute = (Minute + delta + 60) % 60;
+            UpdateBoxes();
+        }
+
+        private void UpdateBoxes()
+        {
+            _hourBox.Text = Hour.ToString("00");
+            _minuteBox.Text = Minute.ToString("00");
+        }
+    }
+
+    internal sealed class AlarmEditForm : BellWindow
+    {
+        public AlarmEditForm(AlarmItem alarm, AppConfig config) : base("アラームの設定", 492, 488)
+        {
+            ThemePalette p = Pal;
+            MinimizeBox = false;
+            ShowIcon = false;
+
+            Caption(this, "時刻", 26, 36, 88, 32);
+            TimeStepper time = new TimeStepper(alarm.Hour, alarm.Minute, Clock, Small);
+            time.Location = new Point(120, 18);
+            Controls.Add(time);
+
+            Caption(this, "繰り返し", 26, 122, 92, 38);
+            CheckBox[] days = new CheckBox[7];
+            for (int i = 0; i < days.Length; i++)
+            {
+                CheckBox day = new CheckBox
+                {
+                    Text = "日月火水木金土"[i].ToString(),
+                    Appearance = Appearance.Button,
+                    FlatStyle = FlatStyle.Flat,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Cursor = Cursors.Hand,
+                    Bounds = new Rectangle(120 + i * 49, 122, 44, 38)
+                };
+                day.FlatAppearance.BorderSize = 0;
+                day.FlatAppearance.CheckedBackColor = p.Accent;
+                day.BackColor = p.Surface;
+                Action syncDay = delegate
+                {
+                    day.ForeColor = day.Checked ? Color.White : p.Ink;
+                    day.FlatAppearance.MouseOverBackColor = day.Checked ? p.AccentHover : p.SurfaceHover;
+                };
+                day.CheckedChanged += delegate { syncDay(); };
+                day.Checked = alarm.Days[i];
+                syncDay();
+                Controls.Add(day);
+                days[i] = day;
+            }
+
+            Caption(this, "対象アプリ", 26, 182, 94, 34);
+            ComboBox target = ThemedComboBox(this, 120, 182, 342);
+            target.Items.Add("登録アプリのいずれか");
+            foreach (string app in config.RegisteredApps) target.Items.Add(app);
+            target.SelectedIndex = Math.Max(0, target.Items.IndexOf(alarm.TargetApp));
+
+            Caption(this, "メモ", 26, 236, 90, 34);
+            TextBox memo = ThemedTextBox(this, alarm.Label, 120, 236, 342);
+
+            Caption(this, "サウンド", 26, 290, 90, 34);
+            ComboBox sound = ThemedComboBox(this, 120, 290, 342);
+            bool preset = string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase);
+            foreach (string key in Chimes.Keys) sound.Items.Add(new SoundItem(Chimes.Names[sound.Items.Count], key));
+            int wavStart = sound.Items.Count;
+            foreach (SoundItem item in config.RegisteredSounds) sound.Items.Add(item);
+            sound.SelectedIndex = 0;
+            for (int i = 0; i < sound.Items.Count; i++)
+                if (preset == (i < wavStart) && string.Equals(((SoundItem)sound.Items[i]).FilePath, alarm.SoundValue, StringComparison.OrdinalIgnoreCase))
+                    sound.SelectedIndex = i;
+            if (!preset && sound.SelectedIndex < wavStart)
+                sound.SelectedIndex = sound.Items.Add(new SoundItem(Path.GetFileName(alarm.SoundValue), alarm.SoundValue));
+
+            Func<string> type = delegate { return sound.SelectedIndex < wavStart ? "Preset" : "Wav"; };
+            Func<string> value = delegate { return ((SoundItem)sound.SelectedItem).FilePath; };
+
+            ActionButton(this, "▶  試聴", 120, 336, 98, delegate { SoundHelper.TestSound(type(), value(), config.Volume); });
+            ActionButton(this, "停止", 226, 336, 78, SoundHelper.StopPreview);
+            ActionButton(this, "WAV を選択", 312, 336, 150, delegate
+            {
+                using (OpenFileDialog dialog = new OpenFileDialog { Filter = "WAV (*.wav)|*.wav" })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    string path = dialog.FileName;
+                    sound.SelectedIndex = sound.Items.Add(new SoundItem(Path.GetFileNameWithoutExtension(path), path));
+                }
+            });
+
+            CancelButton = ActionButton(this, "キャンセル", 200, 422, 126, Close);
+            AcceptButton = ActionButton(this, "保存", 336, 422, 126, delegate
+            {
+                if (!days.Any(d => d.Checked))
+                {
+                    MessageBox.Show(this, "曜日を1つ以上選んでください。");
+                    return;
+                }
+                alarm.Hour = time.Hour;
+                alarm.Minute = time.Minute;
+                alarm.Days = days.Select(d => d.Checked).ToArray();
+                alarm.TargetApp = target.SelectedIndex == 0 ? "ALL" : target.Text;
+                alarm.Label = memo.Text.Trim();
+                alarm.SoundType = type();
+                alarm.SoundValue = value();
+                if (alarm.SoundType == "Wav" && !config.RegisteredSounds.Any(s =>
+                    string.Equals(s.FilePath, alarm.SoundValue, StringComparison.OrdinalIgnoreCase)))
+                    config.RegisteredSounds.Add((SoundItem)sound.SelectedItem);
+                DialogResult = DialogResult.OK;
+            }, true);
+
+            FormClosed += delegate { SoundHelper.StopPreview(); };
+            ResumeLayout(true);
+        }
+    }
+
+    internal sealed class RunningAppPickerForm : BellWindow
+    {
+        public string SelectedProcess { get; private set; }
+
+        public RunningAppPickerForm(System.Collections.Generic.List<string> keys, System.Collections.Generic.Dictionary<string, string> map)
+            : base("起動中のアプリから選択", 500, 412)
+        {
+            ThemePalette p = Pal;
+            MinimizeBox = false;
+            ShowIcon = false;
+
+            Caption(this, "監視対象に追加するアプリを選んでください。", 20, 14, 460, 26, Small, p.Muted);
+
+            Panel frame = new Panel
+            {
+                Bounds = new Rectangle(20, 46, 460, 290),
+                BackColor = p.InputBg
+            };
+            frame.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (Pen pen = new Pen(Pal.Border, 1))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, frame.Width - 1, frame.Height - 1);
+                }
+            };
+
+            ListBox lb = new ListBox
+            {
+                BorderStyle = BorderStyle.None,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 32,
+                Font = Body,
+                BackColor = p.InputBg,
+                ForeColor = p.Ink,
+                Bounds = new Rectangle(1, 1, 458, 288)
+            };
+            lb.HandleCreated += delegate { NativeMethods.TrySetDarkScrollbar(lb.Handle, p.IsDark); };
+            lb.DrawItem += delegate(object sender, DrawItemEventArgs e)
+            {
+                if (e.Index < 0) return;
+                ThemePalette cur = Pal;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                using (Brush b = new SolidBrush(sel ? cur.NavActiveBg : cur.InputBg))
+                {
+                    e.Graphics.FillRectangle(b, e.Bounds);
+                }
+                string k = keys[e.Index];
+                string t = map[k];
+                TextRenderer.DrawText(e.Graphics, k, BodyBold,
+                    new Rectangle(e.Bounds.X + 10, e.Bounds.Y, 150, e.Bounds.Height),
+                    sel ? (cur.IsDark ? Color.White : cur.AccentText) : cur.Ink,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(e.Graphics, t, Small,
+                    new Rectangle(e.Bounds.X + 166, e.Bounds.Y, e.Bounds.Width - 176, e.Bounds.Height),
+                    cur.Muted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            };
+            for (int i = 0; i < keys.Count; i++) lb.Items.Add(keys[i]);
+            lb.DoubleClick += delegate
+            {
+                if (lb.SelectedIndex >= 0)
+                {
+                    SelectedProcess = keys[lb.SelectedIndex];
+                    DialogResult = DialogResult.OK;
+                }
+            };
+            frame.Controls.Add(lb);
+            Controls.Add(frame);
+
+            CancelButton = ActionButton(this, "キャンセル", 242, 354, 114, Close);
+            AcceptButton = ActionButton(this, "追加", 366, 354, 114, delegate
+            {
+                if (lb.SelectedIndex < 0) return;
+                SelectedProcess = keys[lb.SelectedIndex];
+                DialogResult = DialogResult.OK;
+            }, true);
+
+            ResumeLayout(true);
+        }
+    }
+}

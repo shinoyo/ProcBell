@@ -1,0 +1,1000 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Media;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using System.Xml.Serialization;
+using Microsoft.Win32;
+
+[assembly: System.Reflection.AssemblyTitle("ProcBell")]
+[assembly: System.Reflection.AssemblyProduct("ProcBell")]
+[assembly: System.Reflection.AssemblyVersion("0.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.1.0.0")]
+
+namespace ProcBell
+{
+    internal static class Program
+    {
+        private const string MutexName = "ProcBell_SingleInstance_Mutex";
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            NativeMethods.TryEnableDpiAwareness();
+
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, MutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    MessageBox.Show(
+                        "ProcBellはすでに起動しています。タスクトレイを確認してください。",
+                        "ProcBell",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
+                }
+
+                bool silent = false;
+                if (args != null)
+                {
+                    for (int i = 0; i < args.Length; i++)
+                    {
+                        if (string.Equals(args[i], "--silent", StringComparison.OrdinalIgnoreCase))
+                        {
+                            silent = true;
+                            break;
+                        }
+                    }
+                }
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TrayAppContext(silent));
+            }
+        }
+    }
+
+    internal static class NativeMethods
+    {
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
+        private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(IntPtr proc, IntPtr min, IntPtr max);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string pszSubAppName, string pszSubIdList);
+
+        public static void TrySetDarkTitleBar(IntPtr hwnd, bool dark)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                int value = dark ? 1 : 0;
+                if (DwmSetWindowAttribute(hwnd, 20, ref value, sizeof(int)) != 0)
+                {
+                    DwmSetWindowAttribute(hwnd, 19, ref value, sizeof(int));
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public static void TrySetDarkScrollbar(IntPtr hwnd, bool dark)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            try
+            {
+                SetWindowTheme(hwnd, dark ? "DarkMode_Explorer" : "Explorer", null);
+            }
+            catch
+            {
+            }
+        }
+
+        public static bool IsWindowsDarkMode()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("AppsUseLightTheme");
+                        if (val is int) return ((int)val) == 0;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        public static void TryEnableDpiAwareness()
+        {
+            try
+            {
+                SetProcessDPIAware();
+            }
+            catch
+            {
+            }
+        }
+
+        public static void TrimMemory()
+        {
+            try
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+            }
+            catch
+            {
+            }
+        }
+
+        public static HashSet<string> GetRunningProcessNames()
+        {
+            HashSet<string> result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == IntPtr.Zero || snap == INVALID_HANDLE_VALUE)
+            {
+                return result;
+            }
+
+            try
+            {
+                PROCESSENTRY32W pe = new PROCESSENTRY32W();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (Process32FirstW(snap, ref pe))
+                {
+                    do
+                    {
+                        if (!string.IsNullOrEmpty(pe.szExeFile))
+                        {
+                            string name = Path.GetFileNameWithoutExtension(pe.szExeFile);
+                            if (!string.IsNullOrEmpty(name))
+                            {
+                                result.Add(name);
+                            }
+                        }
+                    }
+                    while (Process32NextW(snap, ref pe));
+                }
+            }
+            finally
+            {
+                CloseHandle(snap);
+            }
+
+            return result;
+        }
+    }
+
+    [XmlRoot("ProcBellConfig")]
+    public class AppConfig
+    {
+        public List<string> RegisteredApps { get; set; }
+        public List<SoundItem> RegisteredSounds { get; set; }
+        public List<AlarmItem> Alarms { get; set; }
+        public string ThemeMode { get; set; }
+        public int Volume { get; set; }
+
+        public AppConfig()
+        {
+            RegisteredApps = new List<string>();
+            RegisteredSounds = new List<SoundItem>();
+            Alarms = new List<AlarmItem>();
+            ThemeMode = "System";
+            Volume = 100;
+        }
+
+        public void Normalize()
+        {
+            if (RegisteredApps == null) RegisteredApps = new List<string>();
+            if (RegisteredSounds == null) RegisteredSounds = new List<SoundItem>();
+            if (Alarms == null) Alarms = new List<AlarmItem>();
+            if (!string.Equals(ThemeMode, "Light", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(ThemeMode, "Dark", StringComparison.OrdinalIgnoreCase))
+            {
+                ThemeMode = "System";
+            }
+            if (Volume < 0) Volume = 0;
+            if (Volume > 100) Volume = 100;
+
+            for (int i = 0; i < Alarms.Count; i++)
+            {
+                Alarms[i].Normalize();
+            }
+        }
+    }
+
+    public class SoundItem
+    {
+        public string Name { get; set; }
+        public string FilePath { get; set; }
+
+        public SoundItem()
+        {
+            Name = string.Empty;
+            FilePath = string.Empty;
+        }
+
+        public SoundItem(string name, string filePath)
+        {
+            Name = name;
+            FilePath = filePath;
+        }
+
+        public override string ToString()
+        {
+            return Name;
+        }
+    }
+
+    public class AlarmItem
+    {
+        public string Id { get; set; }
+        public string Label { get; set; }
+        public int Hour { get; set; }
+        public int Minute { get; set; }
+        // 0:Sun, 1:Mon, 2:Tue, 3:Wed, 4:Thu, 5:Fri, 6:Sat
+        public bool[] Days { get; set; }
+        public string TargetApp { get; set; }
+        public string SoundType { get; set; }
+        public string SoundValue { get; set; }
+        public bool Enabled { get; set; }
+
+        public AlarmItem()
+        {
+            Id = Guid.NewGuid().ToString("N");
+            Label = string.Empty;
+            Hour = 12;
+            Minute = 0;
+            Days = new bool[] { true, true, true, true, true, true, true };
+            TargetApp = "ALL";
+            SoundType = "Preset";
+            SoundValue = Chimes.Default;
+            Enabled = true;
+        }
+
+        public void Normalize()
+        {
+            if (string.IsNullOrEmpty(Id)) Id = Guid.NewGuid().ToString("N");
+            if (Label == null) Label = string.Empty;
+            if (Hour < 0 || Hour > 23) Hour = 12;
+            if (Minute < 0 || Minute > 59) Minute = 0;
+            if (Days == null || Days.Length != 7)
+            {
+                Days = new bool[] { true, true, true, true, true, true, true };
+            }
+            if (string.IsNullOrEmpty(TargetApp)) TargetApp = "ALL";
+            if (string.IsNullOrEmpty(SoundType)) SoundType = "Preset";
+            if (string.Equals(SoundType, "Preset", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(SoundValue))
+            {
+                SoundValue = Chimes.Default;
+            }
+        }
+
+        public string GetDaysText()
+        {
+            string[] names = new string[] { "日", "月", "火", "水", "木", "金", "土" };
+            List<string> active = new List<string>();
+            for (int i = 0; i < 7; i++)
+            {
+                if (Days[i]) active.Add(names[i]);
+            }
+
+            if (active.Count == 7) return "毎日";
+            if (active.Count == 0) return "なし";
+            if (!Days[0] && Days[1] && Days[2] && Days[3] && Days[4] && Days[5] && !Days[6]) return "平日";
+            if (Days[0] && !Days[1] && !Days[2] && !Days[3] && !Days[4] && !Days[5] && Days[6]) return "土日";
+            return string.Join(",", active.ToArray());
+        }
+    }
+
+    internal static class ConfigStore
+    {
+        public const string AppName = "ProcBell";
+        private const string StartupRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+        private static string ConfigPath
+        {
+            get
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    AppName,
+                    "config.xml");
+            }
+        }
+
+        public static AppConfig Load()
+        {
+            try
+            {
+                if (File.Exists(ConfigPath))
+                {
+                    XmlSerializer xs = new XmlSerializer(typeof(AppConfig));
+                    using (FileStream fs = File.OpenRead(ConfigPath))
+                    {
+                        AppConfig cfg = xs.Deserialize(fs) as AppConfig;
+                        if (cfg != null)
+                        {
+                            cfg.Normalize();
+                            return cfg;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return new AppConfig();
+        }
+
+        public static void Save(AppConfig config)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(ConfigPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                string tmpPath = ConfigPath + ".tmp";
+                XmlSerializer xs = new XmlSerializer(typeof(AppConfig));
+                using (FileStream fs = File.Create(tmpPath))
+                {
+                    xs.Serialize(fs, config);
+                }
+
+                if (File.Exists(ConfigPath))
+                {
+                    File.Delete(ConfigPath);
+                }
+                File.Move(tmpPath, ConfigPath);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "設定の保存に失敗しました:\n" + ex.Message,
+                    AppName,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+
+        public static bool IsStartupEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(StartupRegKey, false))
+                {
+                    return key != null && key.GetValue(AppName) != null;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void SetStartup(bool enable)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(StartupRegKey, true))
+                {
+                    if (key == null) return;
+                    if (enable)
+                    {
+                        key.SetValue(AppName, string.Format("\"{0}\" --silent", Application.ExecutablePath));
+                    }
+                    else
+                    {
+                        key.DeleteValue(AppName, false);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "スタートアップ設定の変更に失敗しました:\n" + ex.Message,
+                    AppName,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+    }
+
+    internal static class SoundHelper
+    {
+        private static SoundPlayer _previewPlayer;
+
+        public static string GetPresetDisplayName(string preset)
+        {
+            return Chimes.Names[0];
+        }
+
+        public static void PlayPreset(string name)
+        {
+            switch (name)
+            {
+                case "Asterisk":
+                    SystemSounds.Asterisk.Play();
+                    break;
+                case "Hand":
+                    SystemSounds.Hand.Play();
+                    break;
+                case "Beep":
+                    SystemSounds.Beep.Play();
+                    break;
+                default:
+                    SystemSounds.Exclamation.Play();
+                    break;
+            }
+        }
+
+        public static void StopPreview()
+        {
+            if (_previewPlayer != null)
+            {
+                try
+                {
+                    _previewPlayer.Stop();
+                    _previewPlayer.Dispose();
+                }
+                catch
+                {
+                }
+                _previewPlayer = null;
+            }
+        }
+
+        public static void TestSound(string soundType, string soundValue, int volumePercent = 100)
+        {
+            StopPreview();
+
+            if (string.Equals(soundType, "Preset", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    _previewPlayer = Chimes.Create(Chimes.Default, volumePercent);
+                    _previewPlayer.Play();
+                }
+                catch
+                {
+                    StopPreview();
+                    SystemSounds.Exclamation.Play();
+                }
+                return;
+            }
+
+            if (string.IsNullOrEmpty(soundValue) || !File.Exists(soundValue))
+            {
+                MessageBox.Show(
+                    "指定されたWAVファイルが見つかりません。",
+                    ConfigStore.AppName,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                _previewPlayer = Chimes.CreateFromWav(soundValue, volumePercent);
+                _previewPlayer.Play();
+            }
+            catch (Exception ex)
+            {
+                StopPreview();
+                MessageBox.Show(
+                    "WAVファイルの再生に失敗しました:\n" + ex.Message,
+                    ConfigStore.AppName,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
+        public static string GetDisplayLabel(AppConfig config, string soundType, string soundValue)
+        {
+            if (string.Equals(soundType, "Preset", StringComparison.OrdinalIgnoreCase))
+            {
+                return GetPresetDisplayName(soundValue);
+            }
+
+            if (config != null && config.RegisteredSounds != null)
+            {
+                for (int i = 0; i < config.RegisteredSounds.Count; i++)
+                {
+                    if (string.Equals(config.RegisteredSounds[i].FilePath, soundValue, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return "WAV: " + config.RegisteredSounds[i].Name;
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(soundValue)) return "(未設定)";
+            return "WAV: " + Path.GetFileName(soundValue);
+        }
+    }
+
+    internal sealed class TrayAppContext : ApplicationContext
+    {
+        private readonly AppConfig _config;
+        private readonly Icon _appIcon;
+        private readonly NotifyIcon _trayIcon;
+        private readonly System.Windows.Forms.Timer _checkTimer;
+        private readonly Dictionary<string, string> _lastTriggered;
+        private string _lastMinuteKey;
+        private SettingsForm _settingsForm;
+        private bool _shownMinimizeHint;
+
+        public TrayAppContext(bool silent)
+        {
+            _config = ConfigStore.Load();
+            Theme.Mode = _config.ThemeMode;
+            _lastTriggered = new Dictionary<string, string>();
+            _lastMinuteKey = string.Empty;
+            _appIcon = LoadAppIcon();
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            ToolStripMenuItem openItem = new ToolStripMenuItem("設定を開く");
+            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+            openItem.Click += delegate { OpenSettings(); };
+
+            ToolStripMenuItem exitItem = new ToolStripMenuItem("終了");
+            exitItem.Click += delegate { ExitApp(); };
+
+            menu.Items.Add(openItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(exitItem);
+            menu.Opening += delegate { Theme.ApplyMenuTheme(menu); };
+
+            _trayIcon = new NotifyIcon();
+            _trayIcon.Icon = _appIcon;
+            _trayIcon.ContextMenuStrip = menu;
+            _trayIcon.Visible = true;
+            _trayIcon.DoubleClick += delegate { OpenSettings(); };
+            UpdateTrayTooltip();
+
+            _checkTimer = new System.Windows.Forms.Timer();
+            _checkTimer.Interval = 1000;
+            _checkTimer.Tick += OnCheckTick;
+            _checkTimer.Start();
+
+            if (!silent)
+            {
+                OpenSettings();
+            }
+            else
+            {
+                NativeMethods.TrimMemory();
+            }
+        }
+
+        private static Icon LoadAppIcon()
+        {
+            try
+            {
+                Icon extracted = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (extracted != null) return extracted;
+            }
+            catch
+            {
+            }
+            return (Icon)SystemIcons.Application.Clone();
+        }
+
+        private void UpdateTrayTooltip()
+        {
+            int enabledCount = 0;
+            for (int i = 0; i < _config.Alarms.Count; i++)
+            {
+                if (_config.Alarms[i].Enabled) enabledCount++;
+            }
+
+            string text = string.Format("ProcBell（監視中: 有効アラーム {0}件）", enabledCount);
+            if (text.Length > 63) text = text.Substring(0, 63);
+            _trayIcon.Text = text;
+        }
+
+        private void OpenSettings()
+        {
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                if (_settingsForm.WindowState == FormWindowState.Minimized)
+                {
+                    _settingsForm.WindowState = FormWindowState.Normal;
+                }
+                _settingsForm.Activate();
+                return;
+            }
+
+            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated);
+            _settingsForm.FormClosed += delegate
+            {
+                SoundHelper.StopPreview();
+                _settingsForm = null;
+                UpdateTrayTooltip();
+                if (!_shownMinimizeHint)
+                {
+                    _shownMinimizeHint = true;
+                    _trayIcon.ShowBalloonTip(
+                        1500,
+                        ConfigStore.AppName,
+                        "タスクトレイに常駐しています。右クリックで終了できます。",
+                        ToolTipIcon.Info);
+                }
+                NativeMethods.TrimMemory();
+            };
+            _settingsForm.Show();
+        }
+
+        private void OnConfigUpdated()
+        {
+            Theme.Mode = _config.ThemeMode;
+            ConfigStore.Save(_config);
+            UpdateTrayTooltip();
+        }
+
+        private void OnCheckTick(object sender, EventArgs e)
+        {
+            if (_config.Alarms.Count == 0 || _config.RegisteredApps.Count == 0)
+            {
+                return;
+            }
+
+            DateTime now = DateTime.Now;
+            string minuteKey = now.ToString("yyyyMMddHHmm");
+            if (!string.Equals(_lastMinuteKey, minuteKey, StringComparison.Ordinal))
+            {
+                _lastMinuteKey = minuteKey;
+                _lastTriggered.Clear();
+            }
+
+            int dayIndex = (int)now.DayOfWeek;
+            List<AlarmItem> candidates = null;
+
+            for (int i = 0; i < _config.Alarms.Count; i++)
+            {
+                AlarmItem alarm = _config.Alarms[i];
+                if (!alarm.Enabled) continue;
+                if (alarm.Hour != now.Hour || alarm.Minute != now.Minute) continue;
+                if (alarm.Days == null || alarm.Days.Length != 7 || !alarm.Days[dayIndex]) continue;
+                if (_lastTriggered.ContainsKey(alarm.Id)) continue;
+
+                if (candidates == null) candidates = new List<AlarmItem>();
+                candidates.Add(alarm);
+            }
+
+            // No alarm matches current minute -> zero process polling
+            if (candidates == null) return;
+
+            HashSet<string> running = NativeMethods.GetRunningProcessNames();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                AlarmItem alarm = candidates[i];
+                if (IsTargetRunning(alarm.TargetApp, running))
+                {
+                    _lastTriggered[alarm.Id] = minuteKey;
+                    TriggerAlarm(alarm);
+                }
+            }
+        }
+
+        private bool IsTargetRunning(string targetApp, HashSet<string> running)
+        {
+            if (string.Equals(targetApp, "ALL", StringComparison.OrdinalIgnoreCase))
+            {
+                for (int i = 0; i < _config.RegisteredApps.Count; i++)
+                {
+                    if (running.Contains(_config.RegisteredApps[i]))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            return running.Contains(targetApp);
+        }
+
+        private void TriggerAlarm(AlarmItem alarm)
+        {
+            AlertForm alert = new AlertForm(alarm, _appIcon, _config.Volume);
+            alert.FormClosed += delegate
+            {
+                NativeMethods.TrimMemory();
+            };
+            alert.Show();
+        }
+
+        private void ExitApp()
+        {
+            SoundHelper.StopPreview();
+            _checkTimer.Stop();
+            _checkTimer.Dispose();
+
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.Close();
+            }
+
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            if (_appIcon != null)
+            {
+                _appIcon.Dispose();
+            }
+
+            ExitThread();
+        }
+    }
+
+    internal sealed partial class SettingsForm
+    {
+        private void AddAppFromExe()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog())
+            {
+                ofd.Filter = "実行ファイル (*.exe)|*.exe";
+                ofd.Title = "監視するアプリの実行ファイルを選択";
+                if (ofd.ShowDialog(this) == DialogResult.OK)
+                {
+                    string procName = Path.GetFileNameWithoutExtension(ofd.FileName);
+                    AddAppName(procName);
+                }
+            }
+        }
+
+        private void AddAppFromRunning()
+        {
+            Process[] allProcs = Process.GetProcesses();
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < allProcs.Length; i++)
+            {
+                Process p = allProcs[i];
+                try
+                {
+                    string title = p.MainWindowTitle;
+                    if (!string.IsNullOrWhiteSpace(title))
+                    {
+                        string pname = p.ProcessName;
+                        if (!map.ContainsKey(pname))
+                        {
+                            map[pname] = title;
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    p.Dispose();
+                }
+            }
+
+            List<string> keys = map.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+
+            using (RunningAppPickerForm picker = new RunningAppPickerForm(keys, map))
+            {
+                if (picker.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(picker.SelectedProcess))
+                {
+                    AddAppName(picker.SelectedProcess);
+                }
+            }
+        }
+
+        private void AddAppName(string procName)
+        {
+            if (string.IsNullOrWhiteSpace(procName)) return;
+            for (int i = 0; i < _config.RegisteredApps.Count; i++)
+            {
+                if (string.Equals(_config.RegisteredApps[i], procName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+            }
+
+            _config.RegisteredApps.Add(procName);
+            SaveAndRefresh();
+        }
+
+        private void RemoveApp(string app)
+        {
+            _config.RegisteredApps.Remove(app);
+            for (int i = 0; i < _config.Alarms.Count; i++)
+            {
+                if (string.Equals(_config.Alarms[i].TargetApp, app, StringComparison.OrdinalIgnoreCase))
+                {
+                    _config.Alarms[i].TargetApp = "ALL";
+                }
+            }
+            SaveAndRefresh();
+        }
+
+        private void AddRegisteredWav()
+        {
+            using (OpenFileDialog ofd = new OpenFileDialog())
+            {
+                ofd.Filter = "WAV音声 (*.wav)|*.wav";
+                ofd.Title = "登録するWAVファイルを選択";
+                ofd.Multiselect = true;
+                if (ofd.ShowDialog(this) == DialogResult.OK)
+                {
+                    bool added = false;
+                    for (int i = 0; i < ofd.FileNames.Length; i++)
+                    {
+                        string path = ofd.FileNames[i];
+                        bool exists = false;
+                        for (int j = 0; j < _config.RegisteredSounds.Count; j++)
+                        {
+                            if (string.Equals(_config.RegisteredSounds[j].FilePath, path, StringComparison.OrdinalIgnoreCase))
+                            {
+                                exists = true;
+                                break;
+                            }
+                        }
+
+                        if (!exists)
+                        {
+                            string name = Path.GetFileNameWithoutExtension(path);
+                            _config.RegisteredSounds.Add(new SoundItem(name, path));
+                            added = true;
+                        }
+                    }
+
+                    if (added) SaveAndRefresh();
+                }
+            }
+        }
+
+        private void SaveAndRefresh()
+        {
+            if (_onSave != null) _onSave();
+            RefreshUI();
+        }
+    }
+
+    internal sealed class AlertForm : BellWindow
+    {
+        private SoundPlayer _player;
+        private System.Windows.Forms.Timer _presetTimer;
+
+        public AlertForm(AlarmItem alarm, Icon appIcon, int volumePercent = 100) : base("ProcBell", 356, 244)
+        {
+            Icon = appIcon;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            MinimizeBox = false;
+            Dial(this, 26, 24);
+            Caption(this, string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute),
+                150, 34, 186, 72, Clock);
+            Caption(this, string.IsNullOrWhiteSpace(alarm.Label) ? "アラーム" : alarm.Label,
+                22, 126, 312, 42, Body).TextAlign = ContentAlignment.MiddleCenter;
+            Button btnStop = ActionButton(this, "停止", 26, 182, 304, Close, true);
+            ResumeLayout(true);
+            AcceptButton = btnStop;
+            CancelButton = btnStop;
+
+            if (string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    _player = Chimes.Create(Chimes.Default, volumePercent);
+                    _player.PlayLooping();
+                    return;
+                }
+                catch
+                {
+                    if (_player != null) _player.Dispose();
+                    _player = null;
+                }
+            }
+
+            bool playedWav = false;
+            if (string.Equals(alarm.SoundType, "Wav", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrEmpty(alarm.SoundValue) &&
+                File.Exists(alarm.SoundValue))
+            {
+                try
+                {
+                    _player = Chimes.CreateFromWav(alarm.SoundValue, volumePercent);
+                    _player.PlayLooping();
+                    playedWav = true;
+                }
+                catch
+                {
+                }
+            }
+
+            if (!playedWav)
+            {
+                string preset = alarm.SoundValue;
+                SoundHelper.PlayPreset(preset);
+                _presetTimer = new System.Windows.Forms.Timer();
+                _presetTimer.Interval = 2000;
+                _presetTimer.Tick += delegate { SoundHelper.PlayPreset(preset); };
+                _presetTimer.Start();
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (_player != null)
+            {
+                try
+                {
+                    _player.Stop();
+                    _player.Dispose();
+                }
+                catch
+                {
+                }
+                _player = null;
+            }
+
+            if (_presetTimer != null)
+            {
+                _presetTimer.Stop();
+                _presetTimer.Dispose();
+                _presetTimer = null;
+            }
+
+            base.OnFormClosed(e);
+        }
+    }
+}
