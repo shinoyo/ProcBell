@@ -11,13 +11,14 @@ jobs:
   build:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-tags: true
+          # Preserve annotated tags without fetching the event SHA into the same tag ref.
+          fetch-depth: 0
       - run: .\build.bat
         shell: cmd
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ProcBell-unsigned
           path: ProcBell.exe
@@ -27,4 +28,4 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:GITHUB_REF_NAME" ProcBell.exe --title "ProcBell $env:GITHUB_REF_NAME" --notes-from-tag
+        run: gh release create "$env:GITHUB_REF_NAME" ProcBell.exe --verify-tag --title "ProcBell $env:GITHUB_REF_NAME" --notes-from-tag
