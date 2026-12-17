@@ -578,7 +578,7 @@ namespace ProcBell
         private readonly Dictionary<string, string> _lastTriggered;
         private string _lastMinuteKey;
         private SettingsForm _settingsForm;
-        private bool _shownMinimizeHint;
+        private bool _isExiting;
 
         public TrayAppContext(bool silent)
         {
@@ -666,16 +666,8 @@ namespace ProcBell
             {
                 SoundHelper.StopPreview();
                 _settingsForm = null;
+                if (_isExiting) return;
                 UpdateTrayTooltip();
-                if (!_shownMinimizeHint)
-                {
-                    _shownMinimizeHint = true;
-                    _trayIcon.ShowBalloonTip(
-                        1500,
-                        ConfigStore.AppName,
-                        "タスクトレイに常駐しています。右クリックで終了できます。",
-                        ToolTipIcon.Info);
-                }
                 NativeMethods.TrimMemory();
             };
             _settingsForm.Show();
@@ -762,6 +754,7 @@ namespace ProcBell
 
         private void ExitApp()
         {
+            _isExiting = true;
             SoundHelper.StopPreview();
             AlertForm.CloseAll();
             _checkTimer.Stop();
