@@ -34,20 +34,20 @@ namespace ProcBell
         {
             IsDark = false,
             Bg = Color.FromArgb(255, 255, 255),
-            SidebarBg = Color.FromArgb(243, 246, 249),
-            Surface = Color.FromArgb(241, 245, 249),
-            SurfaceHover = Color.FromArgb(224, 242, 238),
-            NavActiveBg = Color.FromArgb(223, 244, 239),
-            Border = Color.FromArgb(226, 232, 240),
+            SidebarBg = Color.FromArgb(234, 239, 244),
+            Surface = Color.FromArgb(222, 230, 238),
+            SurfaceHover = Color.FromArgb(207, 230, 230),
+            NavActiveBg = Color.FromArgb(184, 232, 222),
+            Border = Color.FromArgb(189, 203, 216),
             Ink = Color.FromArgb(24, 41, 58),
-            Muted = Color.FromArgb(91, 112, 131),
+            Muted = Color.FromArgb(55, 76, 96),
             Warning = Color.FromArgb(174, 59, 22),
             Accent = Color.FromArgb(0, 118, 112),
             AccentHover = Color.FromArgb(0, 95, 90),
-            AccentText = Color.FromArgb(0, 112, 108),
+            AccentText = Color.FromArgb(0, 79, 76),
             AccentSoft = Color.FromArgb(219, 244, 237),
             InputBg = Color.FromArgb(255, 255, 255),
-            ToggleOff = Color.FromArgb(176, 190, 197),
+            ToggleOff = Color.FromArgb(96, 116, 135),
             Dot = Color.FromArgb(240, 113, 84)
         };
 
@@ -158,10 +158,11 @@ namespace ProcBell
 
         protected void ApplyTitleBarTheme()
         {
-            _appliedDark = Theme.IsDark;
+            ThemePalette palette = Pal;
+            _appliedDark = palette.IsDark;
             if (IsHandleCreated)
             {
-                NativeMethods.TrySetDarkTitleBar(Handle, _appliedDark);
+                NativeMethods.TrySetTitleBarTheme(Handle, palette);
             }
         }
 
@@ -581,11 +582,10 @@ namespace ProcBell
 
         private void PaintHideButton(object sender, PaintEventArgs e)
         {
-            ThemePalette p = Pal;
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.ScaleTransform(_hideButton.Width / 168f, _hideButton.Height / 36f);
-            using (Pen pen = new Pen(p.Muted, 1.6f))
+            using (Pen pen = new Pen(_hideButton.ForeColor, 1.6f))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
                 pen.LineJoin = LineJoin.Round;
@@ -688,17 +688,14 @@ namespace ProcBell
 
             RefreshStatus();
 
-            _hideButton.BackColor = p.Surface;
-            _hideButton.ForeColor = p.Muted;
-            _hideButton.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
-            _hideButton.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
-            _hideButton.Invalidate();
-
-            _exitButton.BackColor = p.Surface;
-            _exitButton.ForeColor = p.Muted;
-            _exitButton.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
-            _exitButton.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
-            _exitButton.Invalidate();
+            foreach (Button button in new[] { _hideButton, _exitButton })
+            {
+                button.BackColor = p.Surface;
+                button.ForeColor = p.IsDark ? p.Muted : p.Ink;
+                button.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
+                button.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
+                button.Invalidate();
+            }
 
             for (int i = 0; i < _tabs.Length; i++)
             {

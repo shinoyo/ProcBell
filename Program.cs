@@ -129,16 +129,22 @@ namespace ProcBell
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hwnd, string pszSubAppName, string pszSubIdList);
 
-        public static void TrySetDarkTitleBar(IntPtr hwnd, bool dark)
+        public static void TrySetTitleBarTheme(IntPtr hwnd, ThemePalette palette)
         {
             if (hwnd == IntPtr.Zero) return;
             try
             {
-                int value = dark ? 1 : 0;
+                int value = palette.IsDark ? 1 : 0;
                 if (DwmSetWindowAttribute(hwnd, 20, ref value, sizeof(int)) != 0)
                 {
                     DwmSetWindowAttribute(hwnd, 19, ref value, sizeof(int));
                 }
+
+                // Windows 11: reset the explicit caption color when returning to dark mode.
+                const int DWMWA_CAPTION_COLOR = 35;
+                const int DWMWA_COLOR_DEFAULT = -1;
+                int caption = palette.IsDark ? DWMWA_COLOR_DEFAULT : ColorTranslator.ToWin32(palette.Surface);
+                DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
             }
             catch
             {
