@@ -121,11 +121,13 @@ namespace ProcBell
     internal class BellWindow : Form
     {
         private const int WM_SETTINGCHANGE = 0x001A;
-        protected static readonly Font Body = new Font("Yu Gothic UI", 10f);
-        protected static readonly Font BodyBold = new Font("Yu Gothic UI", 10f, FontStyle.Bold);
-        protected static readonly Font Small = new Font("Yu Gothic UI", 9f);
-        protected static readonly Font Heading = new Font("Yu Gothic UI", 15.5f, FontStyle.Bold);
-        protected static readonly Font SubHeading = new Font("Yu Gothic UI", 11.5f, FontStyle.Bold);
+        private const string UiFont = "Yu Gothic UI";
+        protected static readonly Font Brand = new Font("Segoe UI Semibold", 15.5f);
+        internal static readonly Font Body = new Font(UiFont, 10.5f);
+        internal static readonly Font BodyBold = new Font("Yu Gothic UI Semibold", 10.5f);
+        internal static readonly Font Small = new Font(UiFont, 9.75f);
+        protected static readonly Font Heading = new Font("Yu Gothic UI Semibold", 16f);
+        protected static readonly Font SubHeading = new Font("Yu Gothic UI Semibold", 12f);
         protected static readonly Font Clock = new Font("Segoe UI Semibold", 22f);
 
         private bool _appliedDark;
@@ -455,7 +457,7 @@ namespace ProcBell
             _sidebar.Controls.Add(_brandLogo);
 
             _brandTitle.Text = "ProcBell";
-            _brandTitle.Font = Heading;
+            _brandTitle.Font = Brand;
             _brandTitle.Bounds = new Rectangle(52, 16, 128, 36);
             _brandTitle.TextAlign = ContentAlignment.MiddleLeft;
             _brandTitle.BackColor = Color.Transparent;
@@ -488,7 +490,7 @@ namespace ProcBell
                 _tabs[i] = tab;
             }
 
-            _sidebarStatus.Bounds = new Rectangle(18, 394, 158, 22);
+            _sidebarStatus.Bounds = new Rectangle(18, 390, 158, 30);
             _sidebarStatus.Font = Small;
             _sidebarStatus.TextAlign = ContentAlignment.MiddleLeft;
             _sidebarStatus.BackColor = Color.Transparent;
@@ -702,8 +704,7 @@ namespace ProcBell
             {
                 bool active = i == _section;
                 _tabs[i].BackColor = active ? p.NavActiveBg : p.SidebarBg;
-                _tabs[i].ForeColor = active ? p.AccentText : p.Muted;
-                _tabs[i].Font = active ? BodyBold : Body;
+                _tabs[i].ForeColor = p.Ink;
                 _tabs[i].FlatAppearance.MouseOverBackColor = active ? p.NavActiveBg : p.SurfaceHover;
                 _tabs[i].FlatAppearance.MouseDownBackColor = p.NavActiveBg;
                 _tabs[i].Invalidate();
@@ -935,14 +936,12 @@ namespace ProcBell
             Caption(list, "音源", 2, 124, 200, 26, SubHeading);
 
             int rowY = 156;
-            string[] details = { "軽快で短い木の響き" };
             for (int i = 0; i < Chimes.Keys.Length; i++)
             {
                 string key = Chimes.Keys[i];
                 Panel row = new Panel { Bounds = new Rectangle(2, rowY, 518, 62), BackColor = p.Bg };
                 row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
                 Caption(row, Chimes.Names[i], 4, 11, 132, 40, BodyBold, p.AccentText);
-                Caption(row, details[i], 140, 11, 274, 40);
                 PreviewButton(row, 424, 13, 94, done => SoundHelper.TestSound("Preset", key, _config.Volume, done));
                 list.Controls.Add(row);
                 rowY += 62;
@@ -1303,7 +1302,7 @@ namespace ProcBell
                 BorderStyle = BorderStyle.None,
                 BackColor = p.InputBg,
                 ForeColor = p.Ink,
-                Font = new Font("Yu Gothic UI", 10f),
+                Font = BellWindow.Body,
                 TextAlign = HorizontalAlignment.Right,
                 MaxLength = 3,
                 Bounds = new Rectangle(6, 6, boxW - 12, 18)
@@ -1338,7 +1337,7 @@ namespace ProcBell
             _pctLabel = new Label
             {
                 Text = "%",
-                Font = new Font("Yu Gothic UI", 9.5f),
+                Font = BellWindow.Small,
                 ForeColor = p.Muted,
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.MiddleLeft,

@@ -692,9 +692,9 @@ namespace ProcBell
                 }
             }, null, -1, false);
 
-            ContextMenuStrip menu = new ContextMenuStrip();
+            ContextMenuStrip menu = new ContextMenuStrip { Font = BellWindow.Body };
             ToolStripMenuItem openItem = new ToolStripMenuItem("設定を開く");
-            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+            openItem.Font = BellWindow.BodyBold;
             openItem.Click += delegate { OpenSettings(); };
 
             _pauseItem = new ToolStripMenuItem("一時停止");
