@@ -2,6 +2,11 @@
 
 指定したアプリが起動しているときだけ、設定した曜日・時刻にアラームを鳴らす Windows 用の常駐アプリです。
 
+## ダウンロード
+
+[GitHub Releases](https://github.com/shinoyo/ProcBell/releases/latest) から `ProcBell.exe` をダウンロードしてください。
+[BOOTH](https://cre8arts.booth.pm/items/9419908) では ZIP 版も配布しています。
+
 ## 使い方
 
 1. `ProcBell.exe` を起動します。
@@ -20,6 +25,10 @@
 ## ビルド
 
 .NET Framework 4.8 が入った Windows で `build.bat` を実行すると、同じフォルダに `ProcBell.exe` が生成されます。
+
+## 開発支援
+
+[開発者にコーヒーをおごる（BOOTH）](https://cre8arts.booth.pm/items/9419908)
 
 ## ライセンス
 
