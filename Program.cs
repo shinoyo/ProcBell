@@ -459,7 +459,7 @@ namespace ProcBell
 
     internal static class SoundHelper
     {
-        private static SoundPlayer _previewPlayer;
+        private static AudioPlayback _previewPlayer;
 
         public static string GetPresetDisplayName(string preset)
         {
@@ -491,7 +491,6 @@ namespace ProcBell
             {
                 try
                 {
-                    _previewPlayer.Stop();
                     _previewPlayer.Dispose();
                 }
                 catch
@@ -509,8 +508,7 @@ namespace ProcBell
             {
                 try
                 {
-                    _previewPlayer = Chimes.Create(Chimes.Default, volumePercent);
-                    _previewPlayer.Play();
+                    _previewPlayer = AudioPlayback.PlayPreset(Chimes.Default, volumePercent);
                 }
                 catch
                 {
@@ -523,7 +521,7 @@ namespace ProcBell
             if (string.IsNullOrEmpty(soundValue) || !File.Exists(soundValue))
             {
                 MessageBox.Show(
-                    "指定されたWAVファイルが見つかりません。",
+                    "指定された音声ファイルが見つかりません。",
                     ConfigStore.AppName,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
@@ -532,18 +530,35 @@ namespace ProcBell
 
             try
             {
-                _previewPlayer = Chimes.CreateFromWav(soundValue, volumePercent);
-                _previewPlayer.Play();
+                _previewPlayer = AudioPlayback.PlayFile(soundValue, volumePercent, delegate(string err)
+                {
+                    StopPreview();
+                    MessageBox.Show(
+                        "音声ファイルの再生に失敗しました:\n" + err,
+                        ConfigStore.AppName,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                });
             }
             catch (Exception ex)
             {
                 StopPreview();
                 MessageBox.Show(
-                    "WAVファイルの再生に失敗しました:\n" + ex.Message,
+                    "音声ファイルの再生に失敗しました:\n" + ex.Message,
                     ConfigStore.AppName,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
+        }
+
+        private static string GetAudioPrefix(string filePath)
+        {
+            if (!string.IsNullOrEmpty(filePath) &&
+                string.Equals(Path.GetExtension(filePath), ".mp3", StringComparison.OrdinalIgnoreCase))
+            {
+                return "MP3: ";
+            }
+            return "WAV: ";
         }
 
         public static string GetDisplayLabel(AppConfig config, string soundType, string soundValue)
@@ -553,19 +568,20 @@ namespace ProcBell
                 return GetPresetDisplayName(soundValue);
             }
 
+            string prefix = GetAudioPrefix(soundValue);
             if (config != null && config.RegisteredSounds != null)
             {
                 for (int i = 0; i < config.RegisteredSounds.Count; i++)
                 {
                     if (string.Equals(config.RegisteredSounds[i].FilePath, soundValue, StringComparison.OrdinalIgnoreCase))
                     {
-                        return "WAV: " + config.RegisteredSounds[i].Name;
+                        return prefix + config.RegisteredSounds[i].Name;
                     }
                 }
             }
 
             if (string.IsNullOrEmpty(soundValue)) return "(未設定)";
-            return "WAV: " + Path.GetFileName(soundValue);
+            return prefix + Path.GetFileName(soundValue);
         }
     }
 
@@ -864,8 +880,8 @@ namespace ProcBell
         {
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
-                ofd.Filter = "WAV音声 (*.wav)|*.wav";
-                ofd.Title = "登録するWAVファイルを選択";
+                ofd.Filter = "音声ファイル (*.wav;*.mp3)|*.wav;*.mp3|WAV (*.wav)|*.wav|MP3 (*.mp3)|*.mp3";
+                ofd.Title = "登録する音声ファイルを選択";
                 ofd.Multiselect = true;
                 if (ofd.ShowDialog(this) == DialogResult.OK)
                 {
@@ -908,9 +924,9 @@ namespace ProcBell
         private static readonly List<AlertForm> ActiveAlerts = new List<AlertForm>();
         private static readonly Font AlertTimeFont = new Font("Segoe UI Semibold", 17f);
 
-        private SoundPlayer _player;
+        private AudioPlayback _player;
         private readonly System.Windows.Forms.Timer _dismissTimer;
-        private readonly int _durationMs;
+        private int _durationMs;
         private readonly DateTime _startedAt;
         private readonly string _timeText;
         private readonly string _titleText;
@@ -956,7 +972,7 @@ namespace ProcBell
             _timeText = string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute);
             _titleText = string.IsNullOrWhiteSpace(alarm.Label) ? "時間になりました" : alarm.Label;
             bool isPreset = string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase);
-            _durationMs = isPreset ? 10000 : 15000;
+            _durationMs = 10000;
             _startedAt = DateTime.UtcNow;
 
             ResumeLayout(true);
@@ -986,8 +1002,7 @@ namespace ProcBell
             {
                 try
                 {
-                    _player = Chimes.Create(Chimes.Default, volumePercent);
-                    _player.Play();
+                    _player = AudioPlayback.PlayPreset(Chimes.Default, volumePercent);
                     return;
                 }
                 catch
@@ -997,28 +1012,35 @@ namespace ProcBell
                 }
             }
 
-            bool playedWav = false;
-            if (string.Equals(alarm.SoundType, "Wav", StringComparison.OrdinalIgnoreCase) &&
+            bool playedFile = false;
+            if (!isPreset &&
                 !string.IsNullOrEmpty(alarm.SoundValue) &&
                 File.Exists(alarm.SoundValue))
             {
                 try
                 {
-                    _player = Chimes.CreateFromWav(alarm.SoundValue, volumePercent);
-                    _player.Play();
-                    playedWav = true;
+                    _player = AudioPlayback.PlayFile(alarm.SoundValue, volumePercent, null, delegate(TimeSpan dur)
+                    {
+                        if (IsDisposed) return;
+                        int targetMs = (int)Math.Ceiling(dur.TotalMilliseconds) + 1500;
+                        if (targetMs > _durationMs)
+                        {
+                            _durationMs = targetMs;
+                            Invalidate();
+                        }
+                    });
+                    playedFile = true;
                 }
                 catch
                 {
                 }
             }
 
-            if (!playedWav)
+            if (!playedFile)
             {
                 try
                 {
-                    _player = Chimes.Create(Chimes.Default, volumePercent);
-                    _player.Play();
+                    _player = AudioPlayback.PlayPreset(Chimes.Default, volumePercent);
                 }
                 catch
                 {
@@ -1135,7 +1157,6 @@ namespace ProcBell
             {
                 try
                 {
-                    _player.Stop();
                     _player.Dispose();
                 }
                 catch

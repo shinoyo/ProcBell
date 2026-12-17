@@ -811,7 +811,7 @@ namespace ProcBell
             ThemePalette p = Pal;
             Caption(content, "サウンド", 28, 22, 160, 38, Heading);
             ActionButton(content, "停止", 336, 24, 76, SoundHelper.StopPreview);
-            ActionButton(content, "＋  WAV を追加", 420, 24, 150, AddRegisteredWav, true);
+            ActionButton(content, "＋  音声を追加", 420, 24, 150, AddRegisteredWav, true);
 
             // Section 1: Volume
             Caption(list, "音量", 2, 2, 200, 26, SubHeading);
@@ -1322,9 +1322,9 @@ namespace ProcBell
 
             ActionButton(this, "▶  試聴", 120, 336, 98, delegate { SoundHelper.TestSound(type(), value(), config.Volume); });
             ActionButton(this, "停止", 226, 336, 78, SoundHelper.StopPreview);
-            ActionButton(this, "WAV を選択", 312, 336, 150, delegate
+            ActionButton(this, "音声ファイルを選択", 312, 336, 150, delegate
             {
-                using (OpenFileDialog dialog = new OpenFileDialog { Filter = "WAV (*.wav)|*.wav" })
+                using (OpenFileDialog dialog = new OpenFileDialog { Filter = "音声ファイル (*.wav;*.mp3)|*.wav;*.mp3|WAV (*.wav)|*.wav|MP3 (*.mp3)|*.mp3" })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     string path = dialog.FileName;

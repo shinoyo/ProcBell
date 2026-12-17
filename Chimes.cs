@@ -1,9 +1,117 @@
 using System;
 using System.IO;
 using System.Media;
+using System.Windows.Media;
 
 namespace ProcBell
 {
+    internal sealed class AudioPlayback : IDisposable
+    {
+        private SoundPlayer _soundPlayer;
+        private MediaPlayer _mediaPlayer;
+
+        private AudioPlayback(SoundPlayer player)
+        {
+            _soundPlayer = player;
+        }
+
+        private AudioPlayback(MediaPlayer player)
+        {
+            _mediaPlayer = player;
+        }
+
+        public static AudioPlayback PlayPreset(string key, int volumePercent)
+        {
+            SoundPlayer player = Chimes.Create(key, volumePercent);
+            try
+            {
+                player.Play();
+                return new AudioPlayback(player);
+            }
+            catch
+            {
+                player.Dispose();
+                throw;
+            }
+        }
+
+        public static AudioPlayback PlayFile(string filePath, int volumePercent, Action<string> onError = null, Action<TimeSpan> onDurationReady = null)
+        {
+            string ext = Path.GetExtension(filePath);
+            if (string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    TimeSpan? wavDur = Chimes.TryGetWavDuration(filePath);
+                    SoundPlayer player = Chimes.CreateFromWav(filePath, volumePercent);
+                    player.Play();
+                    if (wavDur.HasValue && onDurationReady != null)
+                    {
+                        onDurationReady(wavDur.Value);
+                    }
+                    return new AudioPlayback(player);
+                }
+                catch
+                {
+                    // Fall back to MediaPlayer for non-PCM WAV files
+                }
+            }
+
+            MediaPlayer mp = new MediaPlayer();
+            mp.Volume = Chimes.GainFromPercent(volumePercent);
+            if (onDurationReady != null)
+            {
+                mp.MediaOpened += delegate
+                {
+                    if (mp.NaturalDuration.HasTimeSpan)
+                    {
+                        onDurationReady(mp.NaturalDuration.TimeSpan);
+                    }
+                };
+            }
+            if (onError != null)
+            {
+                mp.MediaFailed += delegate(object sender, ExceptionEventArgs e)
+                {
+                    string msg = (e != null && e.ErrorException != null) ? e.ErrorException.Message : "再生に失敗しました。";
+                    onError(msg);
+                };
+            }
+            mp.Open(new Uri(Path.GetFullPath(filePath), UriKind.Absolute));
+            mp.Play();
+            return new AudioPlayback(mp);
+        }
+
+        public void Dispose()
+        {
+            if (_soundPlayer != null)
+            {
+                try
+                {
+                    _soundPlayer.Stop();
+                    _soundPlayer.Dispose();
+                }
+                catch
+                {
+                }
+                _soundPlayer = null;
+            }
+
+            if (_mediaPlayer != null)
+            {
+                try
+                {
+                    _mediaPlayer.Stop();
+                    _mediaPlayer.Close();
+                }
+                catch
+                {
+                }
+                _mediaPlayer = null;
+            }
+        }
+    }
+
     internal static class Chimes
     {
         public const string Default = "Default";
@@ -71,6 +179,61 @@ namespace ProcBell
             }
             stream.Position = 0;
             return new SoundPlayer(stream);
+        }
+
+        public static TimeSpan? TryGetWavDuration(string filePath)
+        {
+            try
+            {
+                using (FileStream fs = File.OpenRead(filePath))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    if (fs.Length < 44) return null;
+                    if (br.ReadInt32() != 0x46464952) return null; // RIFF
+                    br.ReadInt32();
+                    if (br.ReadInt32() != 0x45564157) return null; // WAVE
+
+                    int byteRate = 0;
+                    int dataSize = -1;
+                    while (fs.Position + 8 <= fs.Length)
+                    {
+                        int id = br.ReadInt32();
+                        int size = br.ReadInt32();
+                        if (size < 0 || fs.Position + size > fs.Length) break;
+
+                        if (id == 0x20746d66 && size >= 16) // fmt
+                        {
+                            long start = fs.Position;
+                            br.ReadInt16(); // format
+                            br.ReadInt16(); // channels
+                            br.ReadInt32(); // sampleRate
+                            byteRate = br.ReadInt32();
+                            fs.Position = start + size;
+                        }
+                        else if (id == 0x61746164) // data
+                        {
+                            dataSize = size;
+                            fs.Position += size;
+                        }
+                        else
+                        {
+                            fs.Position += size;
+                        }
+
+                        if ((size & 1) != 0 && fs.Position < fs.Length) fs.Position++;
+                        if (byteRate > 0 && dataSize >= 0) break;
+                    }
+
+                    if (byteRate > 0 && dataSize >= 0)
+                    {
+                        return TimeSpan.FromSeconds((double)dataSize / byteRate);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
         }
 
         public static SoundPlayer CreateFromWav(string filePath, int volumePercent)
