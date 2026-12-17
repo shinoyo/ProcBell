@@ -783,7 +783,7 @@ namespace ProcBell
                 Panel row = Row(list, 82);
                 Label clock = Caption(row, string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute),
                     0, 10, 104, 58, Clock, alarm.Enabled ? Pal.Ink : Pal.Muted);
-                string target = alarm.TargetApp == "ALL" ? "登録アプリのいずれか" : alarm.TargetApp;
+                string target = RunningAppPickerForm.Summary(alarm.GetTargets());
                 Caption(row, alarm.GetDaysText() + "　" + target, 108, 13, 214, 26, Body);
                 string soundInfo = SoundHelper.GetDisplayLabel(_config, alarm.SoundType, alarm.SoundValue);
                 if (alarm.Volume >= 0) soundInfo += " (" + alarm.Volume + "%)";
@@ -1545,12 +1545,19 @@ namespace ProcBell
             }
 
             Caption(this, "対象アプリ", 26, 182, 90, 34);
-            ComboBox target = ThemedComboBox(this, 120, 182, 342);
-            target.Items.Add("登録アプリのいずれか");
-            foreach (string app in config.RegisteredApps) target.Items.Add(app);
-            target.SelectedIndex = Math.Max(0, target.Items.IndexOf(alarm.TargetApp));
+            string[] targets = alarm.GetTargets();
+            Label target = Caption(this, RunningAppPickerForm.Summary(targets), 120, 182, 240, 34, Body);
+            ActionButton(this, "選択…", 368, 182, 94, delegate
+            {
+                using (var picker = new RunningAppPickerForm(config.RegisteredApps, null, targets))
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return;
+                    targets = picker.SelectedProcesses;
+                    target.Text = RunningAppPickerForm.Summary(targets);
+                }
+            });
 
-            Caption(this, "通知メッセージ", 26, 236, 94, 34);
+            Caption(this, "メッセージ", 26, 236, 94, 34);
             TextBox memo = ThemedTextBox(this, alarm.Label, 120, 236, 342);
 
             Caption(this, "サウンド", 26, 290, 90, 34);
@@ -1637,7 +1644,7 @@ namespace ProcBell
                 alarm.Hour = time.Hour;
                 alarm.Minute = time.Minute;
                 alarm.Days = days.Select(d => d.Checked).ToArray();
-                alarm.TargetApp = target.SelectedIndex == 0 ? "ALL" : target.Text;
+                alarm.SetTargets(targets);
                 alarm.Label = memo.Text.Trim();
                 alarm.SoundType = type();
                 alarm.SoundValue = value();
@@ -1655,16 +1662,25 @@ namespace ProcBell
 
     internal sealed class RunningAppPickerForm : BellWindow
     {
-        public string SelectedProcess { get; private set; }
+        public string[] SelectedProcesses { get; private set; }
 
-        public RunningAppPickerForm(System.Collections.Generic.List<string> keys, System.Collections.Generic.Dictionary<string, string> map)
-            : base("起動中のアプリから選択", 500, 412)
+        public static string Summary(string[] names)
+        {
+            if (names.Length == 0) return "登録アプリのいずれか";
+            return names.Length == 1 ? names[0] : names.Length + " 件のいずれか";
+        }
+
+        public RunningAppPickerForm(System.Collections.Generic.List<string> keys,
+            System.Collections.Generic.Dictionary<string, string> map, string[] selected = null)
+            : base(map == null ? "対象アプリを選択" : "起動中のアプリから選択", 500, 412)
         {
             ThemePalette p = Pal;
             MinimizeBox = false;
             ShowIcon = false;
 
-            Caption(this, "監視対象に追加するアプリを選んでください。", 20, 14, 460, 26, Small, p.Muted);
+            bool editing = map == null;
+            Caption(this, editing ? "選んだアプリのいずれかが起動中に鳴ります（複数選択可）。" :
+                "監視対象に追加するアプリを選んでください（複数選択可）。", 20, 14, 460, 26, Small, p.Muted);
 
             Panel frame = new Panel
             {
@@ -1681,6 +1697,7 @@ namespace ProcBell
 
             ListBox lb = new ListBox
             {
+                SelectionMode = SelectionMode.MultiSimple,
                 BorderStyle = BorderStyle.None,
                 DrawMode = DrawMode.OwnerDrawFixed,
                 ItemHeight = 32,
@@ -1700,35 +1717,46 @@ namespace ProcBell
                     e.Graphics.FillRectangle(b, e.Bounds);
                 }
                 string k = keys[e.Index];
-                string t = map[k];
+                TextRenderer.DrawText(e.Graphics, sel ? "☑" : "☐", Body,
+                    new Rectangle(e.Bounds.X + 6, e.Bounds.Y, 26, e.Bounds.Height),
+                    sel ? cur.AccentText : cur.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter);
                 TextRenderer.DrawText(e.Graphics, k, BodyBold,
-                    new Rectangle(e.Bounds.X + 10, e.Bounds.Y, 150, e.Bounds.Height),
+                    new Rectangle(e.Bounds.X + 34, e.Bounds.Y, editing ? e.Bounds.Width - 44 : 150, e.Bounds.Height),
                     sel ? (cur.IsDark ? Color.White : cur.AccentText) : cur.Ink,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(e.Graphics, t, Small,
-                    new Rectangle(e.Bounds.X + 166, e.Bounds.Y, e.Bounds.Width - 176, e.Bounds.Height),
+                if (!editing) TextRenderer.DrawText(e.Graphics, map[k], Small,
+                    new Rectangle(e.Bounds.X + 190, e.Bounds.Y, e.Bounds.Width - 200, e.Bounds.Height),
                     cur.Muted,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                e.DrawFocusRectangle();
             };
-            for (int i = 0; i < keys.Count; i++) lb.Items.Add(keys[i]);
-            lb.DoubleClick += delegate
+            foreach (string key in keys)
             {
-                if (lb.SelectedIndex >= 0)
-                {
-                    SelectedProcess = keys[lb.SelectedIndex];
-                    DialogResult = DialogResult.OK;
-                }
-            };
+                int index = lb.Items.Add(key);
+                if (selected != null && selected.Contains(key, StringComparer.OrdinalIgnoreCase))
+                    lb.SetSelected(index, true);
+            }
             frame.Controls.Add(lb);
+            if (keys.Count == 0)
+                Caption(frame, editing ? "登録済みのアプリがありません。" : "追加できるアプリがありません。",
+                    12, 10, 430, 30).BringToFront();
             Controls.Add(frame);
 
-            CancelButton = ActionButton(this, "キャンセル", 242, 354, 114, Close);
-            AcceptButton = ActionButton(this, "追加", 366, 354, 114, delegate
+            if (editing) ActionButton(this, "登録アプリのいずれか", 20, 354, 194, delegate
             {
-                if (lb.SelectedIndex < 0) return;
-                SelectedProcess = keys[lb.SelectedIndex];
+                SelectedProcesses = new string[0];
+                DialogResult = DialogResult.OK;
+            });
+            CancelButton = ActionButton(this, "キャンセル", 242, 354, 114, Close);
+            Button apply = ActionButton(this, editing ? "決定" : "追加", 366, 354, 114, delegate
+            {
+                if (lb.SelectedItems.Count == 0) return;
+                SelectedProcesses = lb.SelectedItems.Cast<string>().ToArray();
                 DialogResult = DialogResult.OK;
             }, true);
+            apply.Enabled = lb.SelectedItems.Count > 0;
+            lb.SelectedIndexChanged += delegate { apply.Enabled = lb.SelectedItems.Count > 0; };
+            AcceptButton = apply;
 
             ResumeLayout(true);
         }

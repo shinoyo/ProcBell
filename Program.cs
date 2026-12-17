@@ -329,7 +329,26 @@ namespace ProcBell
         public int Minute { get; set; }
         // 0:Sun, 1:Mon, 2:Tue, 3:Wed, 4:Thu, 5:Fri, 6:Sat
         public bool[] Days { get; set; }
+        // Keep legacy ALL/single values. Windows executable names cannot contain '|'.
         public string TargetApp { get; set; }
+
+        public string[] GetTargets()
+        {
+            if (string.IsNullOrEmpty(TargetApp) || string.Equals(TargetApp, "ALL", StringComparison.OrdinalIgnoreCase))
+                return new string[0];
+            return TargetApp.Split('|');
+        }
+
+        public void SetTargets(string[] targets)
+        {
+            TargetApp = targets.Length == 0 ? "ALL" : string.Join("|", targets);
+        }
+
+        public bool IsTargetRunning(List<string> registered, HashSet<string> running)
+        {
+            string[] targets = GetTargets();
+            return targets.Length == 0 ? running.Overlaps(registered) : running.Overlaps(targets);
+        }
         public string SoundType { get; set; }
         public string SoundValue { get; set; }
         public int Volume { get; set; }
@@ -851,29 +870,12 @@ namespace ProcBell
             for (int i = 0; i < candidates.Count; i++)
             {
                 AlarmItem alarm = candidates[i];
-                if (IsTargetRunning(alarm.TargetApp, running))
+                if (alarm.IsTargetRunning(_config.RegisteredApps, running))
                 {
                     _lastTriggered[alarm.Id] = minuteKey;
                     TriggerAlarm(alarm);
                 }
             }
-        }
-
-        private bool IsTargetRunning(string targetApp, HashSet<string> running)
-        {
-            if (string.Equals(targetApp, "ALL", StringComparison.OrdinalIgnoreCase))
-            {
-                for (int i = 0; i < _config.RegisteredApps.Count; i++)
-                {
-                    if (running.Contains(_config.RegisteredApps[i]))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            return running.Contains(targetApp);
         }
 
         private void TriggerAlarm(AlarmItem alarm)
@@ -927,10 +929,10 @@ namespace ProcBell
             {
                 ofd.Filter = "実行ファイル (*.exe)|*.exe";
                 ofd.Title = "監視するアプリの実行ファイルを選択";
+                ofd.Multiselect = true;
                 if (ofd.ShowDialog(this) == DialogResult.OK)
                 {
-                    string procName = Path.GetFileNameWithoutExtension(ofd.FileName);
-                    AddAppName(procName);
+                    AddAppNames(ofd.FileNames.Select(Path.GetFileNameWithoutExtension));
                 }
             }
         }
@@ -967,41 +969,31 @@ namespace ProcBell
                 }
             }
 
-            List<string> keys = map.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+            List<string> keys = map.Keys.Except(_config.RegisteredApps, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
 
             using (RunningAppPickerForm picker = new RunningAppPickerForm(keys, map))
             {
-                if (picker.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(picker.SelectedProcess))
-                {
-                    AddAppName(picker.SelectedProcess);
-                }
+                if (picker.ShowDialog(this) == DialogResult.OK) AddAppNames(picker.SelectedProcesses);
             }
         }
 
-        private void AddAppName(string procName)
+        private void AddAppNames(IEnumerable<string> names)
         {
-            if (string.IsNullOrWhiteSpace(procName)) return;
-            for (int i = 0; i < _config.RegisteredApps.Count; i++)
-            {
-                if (string.Equals(_config.RegisteredApps[i], procName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-            }
-
-            _config.RegisteredApps.Add(procName);
+            var added = names.Where(n => !string.IsNullOrWhiteSpace(n))
+                .Except(_config.RegisteredApps, StringComparer.OrdinalIgnoreCase).ToList();
+            if (added.Count == 0) return;
+            _config.RegisteredApps.AddRange(added);
             SaveAndRefresh();
         }
 
         private void RemoveApp(string app)
         {
             _config.RegisteredApps.Remove(app);
-            for (int i = 0; i < _config.Alarms.Count; i++)
+            foreach (AlarmItem alarm in _config.Alarms)
             {
-                if (string.Equals(_config.Alarms[i].TargetApp, app, StringComparison.OrdinalIgnoreCase))
-                {
-                    _config.Alarms[i].TargetApp = "ALL";
-                }
+                alarm.SetTargets(alarm.GetTargets().Where(name =>
+                    !string.Equals(name, app, StringComparison.OrdinalIgnoreCase)).ToArray());
             }
             SaveAndRefresh();
         }
