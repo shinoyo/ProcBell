@@ -7,13 +7,15 @@ namespace ProcBell
 {
     internal sealed class AudioPlayback : IDisposable
     {
+        // SoundPlayer.Stop affects the whole process, including a newer alarm.
+        private static SoundPlayer _currentSound;
         private SoundPlayer _soundPlayer;
         private MediaPlayer _mediaPlayer;
         private System.Windows.Forms.Timer _endTimer;
 
         private AudioPlayback(SoundPlayer player, TimeSpan duration, Action onEnded)
         {
-            _soundPlayer = player;
+            _currentSound = _soundPlayer = player;
             // SoundPlayer has no playback-completed event.
             if (onEnded != null)
             {
@@ -62,7 +64,15 @@ namespace ProcBell
                     if (wavDur.HasValue || onEnded == null)
                     {
                         SoundPlayer player = Chimes.CreateFromWav(filePath, volumePercent);
-                        player.Play();
+                        try
+                        {
+                            player.Play();
+                        }
+                        catch
+                        {
+                            player.Dispose();
+                            throw;
+                        }
                         if (wavDur.HasValue && onDurationReady != null)
                             onDurationReady(wavDur.Value);
                         return new AudioPlayback(player, wavDur.GetValueOrDefault(), onEnded);
@@ -114,7 +124,11 @@ namespace ProcBell
             {
                 try
                 {
-                    _soundPlayer.Stop();
+                    if (_currentSound == _soundPlayer)
+                    {
+                        _currentSound = null;
+                        _soundPlayer.Stop();
+                    }
                     _soundPlayer.Dispose();
                 }
                 catch

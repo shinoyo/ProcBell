@@ -249,12 +249,16 @@ namespace ProcBell
     public class AppConfig
     {
         public const int DefaultVolume = 50;
+        public const int MaxCardSeconds = 3600;
 
         public List<string> RegisteredApps { get; set; }
         public List<SoundItem> RegisteredSounds { get; set; }
         public List<AlarmItem> Alarms { get; set; }
         public string ThemeMode { get; set; }
         public int Volume { get; set; }
+        public bool UseFixedCardDuration { get; set; }
+        public int CardSeconds { get; set; }
+        public bool ContinueSoundAfterCard { get; set; }
 
         public AppConfig()
         {
@@ -263,6 +267,7 @@ namespace ProcBell
             Alarms = new List<AlarmItem>();
             ThemeMode = "System";
             Volume = DefaultVolume;
+            CardSeconds = 10;
         }
 
         public void Normalize()
@@ -277,12 +282,19 @@ namespace ProcBell
             }
             if (Volume < 0) Volume = 0;
             if (Volume > 100) Volume = 100;
+            if (CardSeconds < 1 || CardSeconds > MaxCardSeconds) CardSeconds = 10;
 
             for (int i = 0; i < Alarms.Count; i++)
             {
                 Alarms[i].Normalize();
             }
         }
+        public string GetCardSummary()
+        {
+            if (!UseFixedCardDuration) return "音源に合わせる";
+            return string.Format("{0}秒・{1}", CardSeconds, ContinueSoundAfterCard ? "音は継続" : "音も停止");
+        }
+
         public void RelinkSound(SoundItem sound, string path)
         {
             string oldPath = sound.FilePath;
@@ -358,6 +370,9 @@ namespace ProcBell
         public string SoundType { get; set; }
         public string SoundValue { get; set; }
         public int Volume { get; set; }
+        public string CardMode { get; set; }
+        public int CardSeconds { get; set; }
+        public bool ContinueSoundAfterCard { get; set; }
         public bool Enabled { get; set; }
 
         public AlarmItem()
@@ -371,6 +386,8 @@ namespace ProcBell
             SoundType = "Preset";
             SoundValue = Chimes.Default;
             Volume = -1;
+            CardMode = "Default";
+            CardSeconds = 10;
             Enabled = true;
         }
 
@@ -392,12 +409,39 @@ namespace ProcBell
             }
             if (Volume < -1) Volume = -1;
             if (Volume > 100) Volume = 100;
+            if (!string.Equals(CardMode, "Auto", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(CardMode, "Fixed", StringComparison.OrdinalIgnoreCase))
+            {
+                CardMode = "Default";
+            }
+            if (CardSeconds < 1 || CardSeconds > AppConfig.MaxCardSeconds) CardSeconds = 10;
         }
 
         public int GetEffectiveVolume(AppConfig config)
         {
             if (Volume >= 0 && Volume <= 100) return Volume;
             return config != null ? config.Volume : AppConfig.DefaultVolume;
+        }
+
+        public void GetEffectiveCardSettings(AppConfig config, out bool fixedDuration, out int cardSeconds, out bool continueSound)
+        {
+            if (string.Equals(CardMode, "Auto", StringComparison.OrdinalIgnoreCase))
+            {
+                fixedDuration = false;
+                cardSeconds = 10;
+                continueSound = false;
+                return;
+            }
+            if (string.Equals(CardMode, "Fixed", StringComparison.OrdinalIgnoreCase))
+            {
+                fixedDuration = true;
+                cardSeconds = CardSeconds;
+                continueSound = ContinueSoundAfterCard;
+                return;
+            }
+            fixedDuration = config != null && config.UseFixedCardDuration;
+            cardSeconds = config != null ? config.CardSeconds : 10;
+            continueSound = fixedDuration && config != null && config.ContinueSoundAfterCard;
         }
 
         public string GetDaysText()
@@ -729,12 +773,16 @@ namespace ProcBell
             exitItem.Click += delegate { ExitApp(); };
 
             menu.Items.Add(openItem);
+            ToolStripMenuItem stopItem = new ToolStripMenuItem("アラームを停止");
+            stopItem.Click += delegate { AlertForm.CloseAll(); };
+            menu.Items.Add(stopItem);
             menu.Items.Add(_pauseItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
             menu.Opening += delegate
             {
                 _pauseItem.Checked = _paused;
+                stopItem.Visible = AlertForm.HasActiveAlerts;
                 Theme.ApplyMenuTheme(menu);
             };
 
@@ -887,7 +935,7 @@ namespace ProcBell
         private void TriggerAlarm(AlarmItem alarm)
         {
             SoundHelper.StopPreview();
-            AlertForm alert = new AlertForm(alarm, _appIcon, alarm.GetEffectiveVolume(_config));
+            AlertForm alert = new AlertForm(alarm, _appIcon, _config);
             alert.FormClosed += delegate
             {
                 NativeMethods.TrimMemory();
@@ -1081,6 +1129,7 @@ namespace ProcBell
     internal sealed class AlertForm : BellWindow
     {
         private static readonly List<AlertForm> ActiveAlerts = new List<AlertForm>();
+        public static bool HasActiveAlerts { get { return ActiveAlerts.Count > 0; } }
         private static readonly Font AlertTimeFont = new Font("Segoe UI Semibold", 17f);
 
         private AudioPlayback _player;
@@ -1090,6 +1139,7 @@ namespace ProcBell
         private readonly string _timeText;
         private readonly string _titleText;
         private readonly bool _missingSound;
+        private bool _audioOnly;
         private bool _hovered;
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1119,7 +1169,7 @@ namespace ProcBell
             }
         }
 
-        public AlertForm(AlarmItem alarm, Icon appIcon, int volumePercent = AppConfig.DefaultVolume) : base("ProcBell", 336, 88)
+        public AlertForm(AlarmItem alarm, Icon appIcon, AppConfig config) : base("ProcBell", 336, 88)
         {
             Icon = appIcon;
             FormBorderStyle = FormBorderStyle.None;
@@ -1132,7 +1182,12 @@ namespace ProcBell
             _timeText = string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute);
             _titleText = string.IsNullOrWhiteSpace(alarm.Label) ? "時間になりました" : alarm.Label;
             bool isPreset = string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase);
-            _durationMs = 10000;
+            int volumePercent = alarm.GetEffectiveVolume(config);
+            bool fixedDuration;
+            int cardSeconds;
+            bool continueSound;
+            alarm.GetEffectiveCardSettings(config, out fixedDuration, out cardSeconds, out continueSound);
+            _durationMs = fixedDuration ? cardSeconds * 1000 : 10000;
             _startedAt = DateTime.UtcNow;
 
             ResumeLayout(true);
@@ -1151,61 +1206,59 @@ namespace ProcBell
                 double elapsed = (DateTime.UtcNow - _startedAt).TotalMilliseconds;
                 if (elapsed >= _durationMs)
                 {
-                    Close();
+                    if (continueSound && _player != null)
+                    {
+                        _dismissTimer.Stop();
+                        _audioOnly = true;
+                        Hide();
+                        RepositionAll();
+                    }
+                    else Close();
                     return;
                 }
                 Invalidate();
             };
             _dismissTimer.Start();
 
-            if (isPreset)
-            {
-                try
-                {
-                    _player = AudioPlayback.PlayPreset(Chimes.Default, volumePercent);
-                    return;
-                }
-                catch
-                {
-                    if (_player != null) _player.Dispose();
-                    _player = null;
-                }
-            }
-
-            bool playedFile = false;
             _missingSound = SoundHelper.IsMissing(alarm.SoundType, alarm.SoundValue);
             if (!isPreset && !_missingSound)
             {
                 try
                 {
-                    _player = AudioPlayback.PlayFile(alarm.SoundValue, volumePercent, null, delegate(TimeSpan dur)
+                    _player = AudioPlayback.PlayFile(alarm.SoundValue, volumePercent, delegate { PlaybackEnded(); }, delegate(TimeSpan dur)
                     {
-                        if (IsDisposed) return;
+                        if (fixedDuration || IsDisposed) return;
                         int targetMs = (int)Math.Ceiling(dur.TotalMilliseconds) + 1500;
                         if (targetMs > _durationMs)
                         {
                             _durationMs = targetMs;
                             Invalidate();
                         }
-                    });
-                    playedFile = true;
+                    }, PlaybackEnded);
+                    return;
                 }
                 catch
                 {
                 }
             }
 
-            if (!playedFile)
+            try
             {
-                try
-                {
-                    _player = AudioPlayback.PlayPreset(Chimes.Default, volumePercent);
-                }
-                catch
-                {
-                    SoundHelper.PlayPreset(alarm.SoundValue);
-                }
+                _player = AudioPlayback.PlayPreset(Chimes.Default, volumePercent, PlaybackEnded);
             }
+            catch
+            {
+                SoundHelper.PlayPreset(alarm.SoundValue);
+            }
+        }
+
+        private void PlaybackEnded()
+        {
+            if (_player == null) return;
+            AudioPlayback finished = _player;
+            _player = null;
+            finished.Dispose();
+            if (_audioOnly) Close();
         }
 
         private static void RepositionAll()
@@ -1217,7 +1270,7 @@ namespace ProcBell
             for (int i = 0; i < ActiveAlerts.Count; i++)
             {
                 AlertForm f = ActiveAlerts[i];
-                if (f.IsDisposed) continue;
+                if (f.IsDisposed || f._audioOnly) continue;
                 y -= f.Height;
                 f.Location = new Point(wa.Right - margin - f.Width, y);
                 y -= gap;

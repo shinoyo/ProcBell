@@ -1062,14 +1062,62 @@ namespace ProcBell
                 list.Controls.Add(card);
             }
 
-            // Divider
-            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 174, 518, 1), BackColor = p.Border });
+            Caption(list, "通知カード", 2, 164, 300, 28, SubHeading);
+            Panel cardOptions = new Panel
+            {
+                Bounds = new Rectangle(2, 196, 518, 100),
+                BackColor = p.Surface
+            };
+            list.Controls.Add(cardOptions);
+            Caption(cardOptions, "表示時間", 16, 10, 100, 32, BodyBold);
+            ComboBox duration = ThemedComboBox(cardOptions, 126, 10, 216);
+            duration.Items.AddRange(new[] { "音源の長さに合わせる", "時間を指定する" });
+            duration.SelectedIndex = _config.UseFixedCardDuration ? 1 : 0;
 
-            // Section 2: Startup
-            Caption(list, "スタートアップ", 2, 194, 300, 28, SubHeading);
+            SecondsStepper secondsBox = new SecondsStepper(_config.CardSeconds, 102, 32)
+            {
+                Location = new Point(356, 10)
+            };
+            secondsBox.ValueChanged += delegate(int value)
+            {
+                if (_config.CardSeconds != value)
+                {
+                    _config.CardSeconds = value;
+                    if (_onSave != null) _onSave();
+                }
+            };
+            cardOptions.Controls.Add(secondsBox);
+
+            Label unit = Caption(cardOptions, "秒", 466, 10, 36, 32, Body);
+            Label automatic = Caption(cardOptions, "音源の長さに1.5秒を加えた時間、最低でも10秒間表示します。",
+                16, 54, 486, 32, Small, p.Muted);
+            Label soundLabel = Caption(cardOptions, "自動で消えたら", 16, 54, 108, 32, Body);
+            ComboBox soundEnd = ThemedComboBox(cardOptions, 126, 54, 376);
+            soundEnd.Items.AddRange(new[] { "音も一緒に停止する", "音は最後まで再生する" });
+            soundEnd.SelectedIndex = _config.ContinueSoundAfterCard ? 1 : 0;
+            Action showDurationOptions = delegate
+            {
+                bool timed = duration.SelectedIndex == 1;
+                automatic.Visible = !timed;
+                secondsBox.Visible = unit.Visible = soundLabel.Visible = soundEnd.Visible = timed;
+            };
+            showDurationOptions();
+            duration.SelectedIndexChanged += delegate
+            {
+                _config.UseFixedCardDuration = duration.SelectedIndex == 1;
+                showDurationOptions();
+                if (_onSave != null) _onSave();
+            };
+            soundEnd.SelectedIndexChanged += delegate
+            {
+                _config.ContinueSoundAfterCard = soundEnd.SelectedIndex == 1;
+                if (_onSave != null) _onSave();
+            };
+
+            Caption(list, "スタートアップ", 2, 308, 300, 28, SubHeading);
             Panel startCard = new Panel
             {
-                Bounds = new Rectangle(2, 228, 518, 68),
+                Bounds = new Rectangle(2, 340, 518, 68),
                 BackColor = p.Surface
             };
             Caption(startCard, "Windows 起動時に自動起動する", 16, 10, 420, 24, BodyBold, p.Ink);
@@ -1082,11 +1130,11 @@ namespace ProcBell
             list.Controls.Add(startCard);
 
             // Divider & About
-            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 318, 518, 1), BackColor = p.Border });
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 424, 518, 1), BackColor = p.Border });
             Version ver = typeof(Program).Assembly.GetName().Version;
             string sysState = NativeMethods.IsWindowsDarkMode() ? "ダーク" : "ライト";
             Caption(list, string.Format("ProcBell v{0}.{1}.{2}   ・   現在の Windows テーマ: {3}",
-                ver.Major, ver.Minor, ver.Build, sysState), 2, 334, 518, 24, Small, p.Muted);
+                ver.Major, ver.Minor, ver.Build, sysState), 2, 436, 518, 24, Small, p.Muted);
         }
     }
 
@@ -1500,9 +1548,161 @@ namespace ProcBell
         }
     }
 
+    internal sealed class SecondsStepper : Panel
+    {
+        private readonly TextBox _input;
+        private readonly BellWindow.FlatBtn _up;
+        private readonly BellWindow.FlatBtn _down;
+        private int _value;
+        private bool _syncing;
+
+        public event Action<int> ValueChanged;
+
+        public int Value
+        {
+            get { return _value; }
+            set { SetValue(value, false); }
+        }
+
+        public SecondsStepper(int initial, int width, int height = 32)
+        {
+            _value = Math.Max(1, Math.Min(AppConfig.MaxCardSeconds, initial));
+            ThemePalette p = Theme.Current;
+            BackColor = p.InputBg;
+            Size = new Size(width, height);
+
+            int btnW = 24;
+            int btnX = width - btnW - 1;
+            int halfH = (height - 2) / 2;
+
+            _input = new TextBox
+            {
+                Text = _value.ToString(),
+                BorderStyle = BorderStyle.None,
+                BackColor = p.InputBg,
+                ForeColor = p.Ink,
+                Font = BellWindow.Body,
+                TextAlign = HorizontalAlignment.Right,
+                MaxLength = 4,
+                AccessibleName = "通知カードの表示秒数",
+                Bounds = new Rectangle(8, Math.Max(4, (height - 20) / 2), btnX - 12, 20)
+            };
+            _up = MakeStepButton(new Rectangle(btnX, 1, btnW, halfH), "表示秒数を増やす", true);
+            _down = MakeStepButton(new Rectangle(btnX, 1 + halfH, btnW, height - 2 - halfH), "表示秒数を減らす", false);
+
+            Paint += delegate(object sender, PaintEventArgs e)
+            {
+                ThemePalette cur = Theme.Current;
+                using (Pen border = new Pen(cur.Border, 1))
+                {
+                    e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                    e.Graphics.DrawLine(border, _up.Left - 1, 1, _up.Left - 1, Height - 2);
+                }
+            };
+
+            _input.KeyPress += delegate(object sender, KeyPressEventArgs e)
+            {
+                if (!char.IsControl(e.KeyChar) && !char.IsDigit(e.KeyChar)) e.Handled = true;
+            };
+            _input.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Up) { Step(1); e.Handled = true; e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Down) { Step(-1); e.Handled = true; e.SuppressKeyPress = true; }
+                else if (e.KeyCode == Keys.Enter) { Commit(); e.Handled = true; e.SuppressKeyPress = true; }
+            };
+            _input.MouseWheel += delegate(object sender, MouseEventArgs e) { Step(e.Delta > 0 ? 1 : -1); };
+            _input.TextChanged += delegate
+            {
+                if (_syncing) return;
+                int parsed;
+                if (int.TryParse(_input.Text, out parsed) && parsed >= 1 && parsed <= AppConfig.MaxCardSeconds)
+                {
+                    if (_value != parsed)
+                    {
+                        _value = parsed;
+                        if (ValueChanged != null) ValueChanged(_value);
+                    }
+                }
+            };
+            _input.Leave += delegate { Commit(); };
+            _up.Click += delegate { Step(1); };
+            _down.Click += delegate { Step(-1); };
+
+            Controls.Add(_input);
+            Controls.Add(_up);
+            Controls.Add(_down);
+        }
+
+        private static BellWindow.FlatBtn MakeStepButton(Rectangle bounds, string accessibleName, bool up)
+        {
+            ThemePalette p = Theme.Current;
+            BellWindow.FlatBtn btn = new BellWindow.FlatBtn
+            {
+                Bounds = bounds,
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.Flat,
+                UseVisualStyleBackColor = false,
+                TabStop = false,
+                BackColor = p.InputBg,
+                AccessibleName = accessibleName
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = p.SurfaceHover;
+            btn.FlatAppearance.MouseDownBackColor = p.NavActiveBg;
+            btn.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                Graphics g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float cx = btn.Width / 2f;
+                float cy = btn.Height / 2f;
+                float s = Math.Max(0.75f, btn.Height / 15f);
+                float dx = 3.2f * s;
+                float dy = 1.8f * s;
+                using (Pen pen = new Pen(Theme.Current.Muted, Math.Max(1.3f, 1.5f * s)))
+                {
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawLines(pen, up
+                        ? new[] { new PointF(cx - dx, cy + dy), new PointF(cx, cy - dy), new PointF(cx + dx, cy + dy) }
+                        : new[] { new PointF(cx - dx, cy - dy), new PointF(cx, cy + dy), new PointF(cx + dx, cy - dy) });
+                }
+            };
+            return btn;
+        }
+
+        public void Commit()
+        {
+            int parsed;
+            SetValue(int.TryParse(_input.Text, out parsed) ? parsed : _value, true);
+        }
+
+        private void Step(int delta)
+        {
+            int parsed;
+            int current = int.TryParse(_input.Text, out parsed) ? parsed : _value;
+            SetValue(current + delta, true);
+        }
+
+        private void SetValue(int value, bool notify)
+        {
+            int clamped = Math.Max(1, Math.Min(AppConfig.MaxCardSeconds, value));
+            bool changed = _value != clamped;
+            _value = clamped;
+            string text = clamped.ToString();
+            if (!string.Equals(_input.Text, text, StringComparison.Ordinal))
+            {
+                _syncing = true;
+                _input.Text = text;
+                _input.SelectionStart = text.Length;
+                _syncing = false;
+            }
+            if (notify && changed && ValueChanged != null) ValueChanged(_value);
+        }
+    }
+
     internal sealed class AlarmEditForm : BellWindow
     {
-        public AlarmEditForm(AlarmItem alarm, AppConfig config) : base("アラームの設定", 492, 574)
+        public AlarmEditForm(AlarmItem alarm, AppConfig config) : base("アラームの設定", 492, 662)
         {
             ThemePalette p = Pal;
             MinimizeBox = false;
@@ -1630,14 +1830,62 @@ namespace ProcBell
             useGlobalCheck.CheckedChanged += delegate { syncVolState(); };
             syncVolState();
 
-            CancelButton = ActionButton(this, "キャンセル", 200, 506, 126, Close);
-            AcceptButton = ActionButton(this, "保存", 336, 506, 126, delegate
+            Caption(this, "通知カード", 26, 476, 90, 32);
+            ComboBox cardMode = ThemedComboBox(this, 120, 476, 342);
+            cardMode.Items.AddRange(new[]
+            {
+                "全体設定に合わせる (" + config.GetCardSummary() + ")",
+                "音源の長さに合わせる",
+                "時間を指定する"
+            });
+            bool isCardAuto = string.Equals(alarm.CardMode, "Auto", StringComparison.OrdinalIgnoreCase);
+            bool isCardFixed = string.Equals(alarm.CardMode, "Fixed", StringComparison.OrdinalIgnoreCase);
+            cardMode.SelectedIndex = isCardAuto ? 1 : (isCardFixed ? 2 : 0);
+
+            int initialCardSec = isCardFixed ? alarm.CardSeconds : config.CardSeconds;
+            bool initialContinue = isCardFixed ? alarm.ContinueSoundAfterCard : config.ContinueSoundAfterCard;
+
+            SecondsStepper cardSeconds = new SecondsStepper(initialCardSec, 90, 32)
+            {
+                Location = new Point(120, 518)
+            };
+            Controls.Add(cardSeconds);
+            Label cardUnit = Caption(this, "秒", 216, 518, 24, 32, Body);
+            ComboBox cardSoundEnd = ThemedComboBox(this, 244, 518, 218);
+            cardSoundEnd.Items.AddRange(new[] { "音も一緒に停止する", "音は最後まで再生する" });
+            cardSoundEnd.SelectedIndex = initialContinue ? 1 : 0;
+
+            Label cardHint = Caption(this, "", 120, 518, 342, 32, Small, p.Muted);
+            Action syncCardState = delegate
+            {
+                int idx = cardMode.SelectedIndex;
+                bool timed = idx == 2;
+                cardSeconds.Visible = cardUnit.Visible = cardSoundEnd.Visible = timed;
+                cardHint.Visible = !timed;
+                if (idx == 0)
+                {
+                    cardHint.Text = config.UseFixedCardDuration
+                        ? string.Format("全体設定：{0}秒後に消去（{1}）",
+                            config.CardSeconds, config.ContinueSoundAfterCard ? "音は最後まで再生" : "音も一緒に停止")
+                        : "全体設定：音源の長さ＋1.5秒（最低10秒）表示";
+                }
+                else if (idx == 1)
+                {
+                    cardHint.Text = "音源の長さ＋1.5秒（最低10秒）表示します。";
+                }
+            };
+            cardMode.SelectedIndexChanged += delegate { syncCardState(); };
+            syncCardState();
+
+            CancelButton = ActionButton(this, "キャンセル", 200, 594, 126, Close);
+            AcceptButton = ActionButton(this, "保存", 336, 594, 126, delegate
             {
                 if (!days.Any(d => d.Checked))
                 {
                     MessageBox.Show(this, "曜日を1つ以上選んでください。");
                     return;
                 }
+                cardSeconds.Commit();
                 alarm.Hour = time.Hour;
                 alarm.Minute = time.Minute;
                 alarm.Days = days.Select(d => d.Checked).ToArray();
@@ -1646,6 +1894,12 @@ namespace ProcBell
                 alarm.SoundType = type();
                 alarm.SoundValue = value();
                 alarm.Volume = useGlobal ? -1 : volControl.Value;
+                alarm.CardMode = cardMode.SelectedIndex == 1 ? "Auto" : (cardMode.SelectedIndex == 2 ? "Fixed" : "Default");
+                if (cardMode.SelectedIndex == 2)
+                {
+                    alarm.CardSeconds = cardSeconds.Value;
+                    alarm.ContinueSoundAfterCard = cardSoundEnd.SelectedIndex == 1;
+                }
                 if (alarm.SoundType == "Wav" && !config.RegisteredSounds.Any(s =>
                     string.Equals(s.FilePath, alarm.SoundValue, StringComparison.OrdinalIgnoreCase)))
                     config.RegisteredSounds.Add((SoundItem)sound.SelectedItem);
