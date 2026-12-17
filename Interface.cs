@@ -541,26 +541,7 @@ namespace ProcBell
 
         private void PaintBrandBadge(object sender, PaintEventArgs e)
         {
-            ThemePalette p = Pal;
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.ScaleTransform(_brandLogo.Width / 26f, _brandLogo.Height / 26f);
-            using (GraphicsPath path = RoundedRect(0, 0, 26, 26, 7))
-            using (Brush bg = new SolidBrush(p.Accent))
-            {
-                g.FillPath(bg, path);
-            }
-            // Minimalist white bell glyph
-            using (GraphicsPath bell = new GraphicsPath())
-            {
-                bell.AddArc(8.5f, 6.2f, 9f, 9f, 180, 180);
-                bell.AddLine(17.5f, 10.7f, 19.2f, 16.8f);
-                bell.AddLine(19.2f, 16.8f, 6.8f, 16.8f);
-                bell.CloseFigure();
-                g.FillPath(Brushes.White, bell);
-            }
-            g.FillEllipse(Brushes.White, 11.4f, 4.5f, 3.2f, 3.2f);
-            g.FillPie(Brushes.White, 10.5f, 15.8f, 5f, 5f, 0, 180);
+            e.Graphics.DrawIcon(Icon, _brandLogo.ClientRectangle);
         }
 
         private void PaintHideButton(object sender, PaintEventArgs e)
@@ -654,18 +635,6 @@ namespace ProcBell
                     }
                 }
             }
-        }
-
-        private static GraphicsPath RoundedRect(float x, float y, float w, float h, float r)
-        {
-            float d = r * 2;
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(x, y, d, d, 180, 90);
-            path.AddArc(x + w - d, y, d, d, 270, 90);
-            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-            path.AddArc(x, y + h - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
         }
 
         private void RefreshUI()
@@ -825,7 +794,7 @@ namespace ProcBell
         private void Apps(Panel content, Panel list)
         {
             Caption(content, "対象アプリ", 28, 22, 160, 38, Heading);
-            ActionButton(content, ".exe から追加", 242, 24, 132, AddAppFromExe);
+            ActionButton(content, "ファイルから追加", 242, 24, 132, AddAppFromExe);
             ActionButton(content, "起動中のアプリから追加", 382, 24, 188, AddAppFromRunning, true);
 
             if (_config.RegisteredApps.Count == 0)
@@ -1533,7 +1502,7 @@ namespace ProcBell
             foreach (string app in config.RegisteredApps) target.Items.Add(app);
             target.SelectedIndex = Math.Max(0, target.Items.IndexOf(alarm.TargetApp));
 
-            Caption(this, "メモ", 26, 236, 90, 34);
+            Caption(this, "通知メッセージ", 26, 236, 94, 34);
             TextBox memo = ThemedTextBox(this, alarm.Label, 120, 236, 342);
 
             Caption(this, "サウンド", 26, 290, 90, 34);
