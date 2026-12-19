@@ -259,6 +259,7 @@ namespace ProcBell
         public bool UseFixedCardDuration { get; set; }
         public int CardSeconds { get; set; }
         public bool ContinueSoundAfterCard { get; set; }
+        public string AlertScreen { get; set; }
 
         public AppConfig()
         {
@@ -268,6 +269,7 @@ namespace ProcBell
             ThemeMode = "System";
             Volume = DefaultVolume;
             CardSeconds = 10;
+            AlertScreen = string.Empty;
         }
 
         public void Normalize()
@@ -283,6 +285,7 @@ namespace ProcBell
             if (Volume < 0) Volume = 0;
             if (Volume > 100) Volume = 100;
             if (CardSeconds < 1 || CardSeconds > MaxCardSeconds) CardSeconds = 10;
+            if (AlertScreen == null) AlertScreen = string.Empty;
 
             for (int i = 0; i < Alarms.Count; i++)
             {
@@ -1139,6 +1142,7 @@ namespace ProcBell
         private readonly string _timeText;
         private readonly string _titleText;
         private readonly bool _missingSound;
+        private readonly Screen _targetScreen;
         private bool _audioOnly;
         private bool _hovered;
 
@@ -1189,6 +1193,7 @@ namespace ProcBell
             alarm.GetEffectiveCardSettings(config, out fixedDuration, out cardSeconds, out continueSound);
             _durationMs = fixedDuration ? cardSeconds * 1000 : 10000;
             _startedAt = DateTime.UtcNow;
+            _targetScreen = ResolveScreen(config != null ? config.AlertScreen : null);
 
             ResumeLayout(true);
 
@@ -1261,19 +1266,78 @@ namespace ProcBell
             if (_audioOnly) Close();
         }
 
+        public static Screen[] GetOrderedScreens()
+        {
+            Screen[] all = Screen.AllScreens;
+            if (all == null || all.Length == 0) return new[] { Screen.PrimaryScreen };
+            return all
+                .OrderByDescending(s => s.Primary)
+                .ThenBy(s => s.Bounds.X)
+                .ThenBy(s => s.Bounds.Y)
+                .ThenBy(s => s.DeviceName, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+
+        public static string FormatScreenLabel(Screen screen, int index)
+        {
+            string res = string.Format("{0}×{1}", screen.Bounds.Width, screen.Bounds.Height);
+            if (screen.Primary)
+            {
+                return string.Format("ディスプレイ {0}（メイン・{1}）", index + 1, res);
+            }
+            Screen primary = Screen.PrimaryScreen;
+            string pos = string.Empty;
+            if (primary != null)
+            {
+                int dx = (screen.Bounds.Left + screen.Bounds.Width / 2) - (primary.Bounds.Left + primary.Bounds.Width / 2);
+                int dy = (screen.Bounds.Top + screen.Bounds.Height / 2) - (primary.Bounds.Top + primary.Bounds.Height / 2);
+                if (Math.Abs(dx) >= Math.Abs(dy)) pos = dx < 0 ? "左・" : "右・";
+                else pos = dy < 0 ? "上・" : "下・";
+            }
+            return string.Format("ディスプレイ {0}（{1}{2}）", index + 1, pos, res);
+        }
+
+        public static Screen ResolveScreen(string deviceName)
+        {
+            if (!string.IsNullOrEmpty(deviceName))
+            {
+                Screen[] all = Screen.AllScreens;
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        if (string.Equals(all[i].DeviceName, deviceName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return all[i];
+                        }
+                    }
+                }
+            }
+            return Screen.PrimaryScreen;
+        }
+
         private static void RepositionAll()
         {
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-            int margin = 16;
-            int gap = 10;
-            int y = wa.Bottom - margin;
+            Dictionary<string, int> nextBottom = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < ActiveAlerts.Count; i++)
             {
                 AlertForm f = ActiveAlerts[i];
                 if (f.IsDisposed || f._audioOnly) continue;
+                Screen screen = f._targetScreen ?? Screen.PrimaryScreen;
+                Rectangle wa = screen.WorkingArea;
+                float scale = f.Height / 88f;
+                int margin = Math.Max(12, (int)Math.Round(16 * scale));
+                int gap = Math.Max(8, (int)Math.Round(10 * scale));
+                string key = screen.DeviceName ?? string.Empty;
+                int y;
+                if (!nextBottom.TryGetValue(key, out y))
+                {
+                    y = wa.Bottom - margin;
+                }
                 y -= f.Height;
-                f.Location = new Point(wa.Right - margin - f.Width, y);
-                y -= gap;
+                int x = Math.Max(wa.Left, wa.Right - margin - f.Width);
+                f.Location = new Point(x, y);
+                nextBottom[key] = y - gap;
             }
         }
 

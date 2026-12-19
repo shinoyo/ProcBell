@@ -1065,7 +1065,7 @@ namespace ProcBell
             Caption(list, "通知カード", 2, 164, 300, 28, SubHeading);
             Panel cardOptions = new Panel
             {
-                Bounds = new Rectangle(2, 196, 518, 100),
+                Bounds = new Rectangle(2, 196, 518, 142),
                 BackColor = p.Surface
             };
             list.Controls.Add(cardOptions);
@@ -1090,9 +1090,9 @@ namespace ProcBell
 
             Label unit = Caption(cardOptions, "秒", 466, 10, 36, 32, Body);
             Label automatic = Caption(cardOptions, "音源の長さに1.5秒を加えた時間、最低でも10秒間表示します。",
-                16, 54, 486, 32, Small, p.Muted);
-            Label soundLabel = Caption(cardOptions, "自動で消えたら", 16, 54, 108, 32, Body);
-            ComboBox soundEnd = ThemedComboBox(cardOptions, 126, 54, 376);
+                16, 52, 486, 32, Small, p.Muted);
+            Label soundLabel = Caption(cardOptions, "自動で消えたら", 16, 52, 108, 32, Body);
+            ComboBox soundEnd = ThemedComboBox(cardOptions, 126, 52, 376);
             soundEnd.Items.AddRange(new[] { "音も一緒に停止する", "音は最後まで再生する" });
             soundEnd.SelectedIndex = _config.ContinueSoundAfterCard ? 1 : 0;
             Action showDurationOptions = delegate
@@ -1114,10 +1114,42 @@ namespace ProcBell
                 if (_onSave != null) _onSave();
             };
 
-            Caption(list, "スタートアップ", 2, 308, 300, 28, SubHeading);
+            Caption(cardOptions, "表示モニター", 16, 96, 108, 32, BodyBold);
+            ComboBox monitorBox = ThemedComboBox(cardOptions, 126, 96, 376);
+            Screen[] screens = AlertForm.GetOrderedScreens();
+            System.Collections.Generic.List<string> screenValues = new System.Collections.Generic.List<string>();
+            int selectedMonitor = 0;
+            bool matchedScreen = string.IsNullOrEmpty(_config.AlertScreen);
+            for (int i = 0; i < screens.Length; i++)
+            {
+                monitorBox.Items.Add(AlertForm.FormatScreenLabel(screens[i], i));
+                string stored = screens[i].Primary ? string.Empty : screens[i].DeviceName;
+                screenValues.Add(stored);
+                if (!matchedScreen && string.Equals(screens[i].DeviceName, _config.AlertScreen, StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedMonitor = i;
+                    matchedScreen = true;
+                }
+            }
+            if (!matchedScreen)
+            {
+                monitorBox.Items.Add("未接続のディスプレイ（メインに表示）");
+                screenValues.Add(_config.AlertScreen);
+                selectedMonitor = screenValues.Count - 1;
+            }
+            monitorBox.SelectedIndex = selectedMonitor;
+            monitorBox.SelectedIndexChanged += delegate
+            {
+                int idx = monitorBox.SelectedIndex;
+                if (idx < 0 || idx >= screenValues.Count) return;
+                _config.AlertScreen = screenValues[idx];
+                if (_onSave != null) _onSave();
+            };
+
+            Caption(list, "スタートアップ", 2, 352, 300, 28, SubHeading);
             Panel startCard = new Panel
             {
-                Bounds = new Rectangle(2, 340, 518, 68),
+                Bounds = new Rectangle(2, 384, 518, 68),
                 BackColor = p.Surface
             };
             Caption(startCard, "Windows 起動時に自動起動する", 16, 10, 420, 24, BodyBold, p.Ink);
@@ -1130,11 +1162,11 @@ namespace ProcBell
             list.Controls.Add(startCard);
 
             // Divider & About
-            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 424, 518, 1), BackColor = p.Border });
+            list.Controls.Add(new Panel { Bounds = new Rectangle(2, 468, 518, 1), BackColor = p.Border });
             Version ver = typeof(Program).Assembly.GetName().Version;
             string sysState = NativeMethods.IsWindowsDarkMode() ? "ダーク" : "ライト";
             Caption(list, string.Format("ProcBell v{0}.{1}.{2}   ・   現在の Windows テーマ: {3}",
-                ver.Major, ver.Minor, ver.Build, sysState), 2, 436, 518, 24, Small, p.Muted);
+                ver.Major, ver.Minor, ver.Build, sysState), 2, 480, 518, 24, Small, p.Muted);
         }
     }
 
