@@ -1,0 +1,71 @@
+name: 不具合報告（バグ報告）
+description: 動作がおかしい・エラーが出るなどの不具合を報告します
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        不具合のご報告ありがとうございます！わかる範囲で記入していただければ大丈夫です。
+
+  - type: input
+    id: version
+    attributes:
+      label: ProcBell のバージョン
+      description: 「設定」画面の下部に表示されているバージョン（例：v0.7.0）
+      placeholder: v0.7.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Windows のバージョン
+      options:
+        - Windows 11
+        - Windows 10
+        - その他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 関係する機能
+      options:
+        - 通知カード（表示位置・表示時間・マルチモニターなど）
+        - アラーム鳴動・対象アプリ監視
+        - 音声再生（WAV / MP3 / 音量・試聴）
+        - テーマ・画面表示
+        - 自動起動・タスクトレイ常駐
+        - その他
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 起きている現象
+      description: 何が起きたか、本来どうなってほしかったかを教えてください。
+      placeholder: 例：サブモニターを指定してもメインモニターに表示される
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順（わかる範囲で）
+      placeholder: |
+        1. 設定画面で〇〇を変更する
+        2. アラームが鳴るのを待つ
+        3. 〇〇になる
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 補足情報（任意）
+      description: マルチモニター構成、使用している音源の形式（WAV / MP3）、エラーメッセージ、スクリーンショットなどがあればご記入ください。
+    validations:
+      required: false

@@ -1,0 +1,25 @@
+name: 機能要望・改善提案
+description: こんな機能がほしい・ここを改善してほしいなどの提案を送ります
+title: "[要望] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        アイデアやご要望ありがとうございます！気軽に書いてください。
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: ほしい機能・改善内容
+      placeholder: 例：〇〇ができると嬉しい
+    validations:
+      required: true
+
+  - type: textarea
+    id: usecase
+    attributes:
+      label: どんな場面で使いたいか（任意）
+      placeholder: 例：〇〇しながら作業しているときに〜
+    validations:
+      required: false
