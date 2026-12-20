@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Media;
@@ -126,9 +127,6 @@ namespace ProcBell
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-        private static extern int SetWindowTheme(IntPtr hwnd, string pszSubAppName, string pszSubIdList);
-
         public static void TrySetTitleBarTheme(IntPtr hwnd, ThemePalette palette)
         {
             if (hwnd == IntPtr.Zero) return;
@@ -145,18 +143,6 @@ namespace ProcBell
                 const int DWMWA_COLOR_DEFAULT = -1;
                 int caption = palette.IsDark ? DWMWA_COLOR_DEFAULT : ColorTranslator.ToWin32(palette.Surface);
                 DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
-            }
-            catch
-            {
-            }
-        }
-
-        public static void TrySetDarkScrollbar(IntPtr hwnd, bool dark)
-        {
-            if (hwnd == IntPtr.Zero) return;
-            try
-            {
-                SetWindowTheme(hwnd, dark ? "DarkMode_Explorer" : "Explorer", null);
             }
             catch
             {
@@ -255,11 +241,16 @@ namespace ProcBell
         public List<SoundItem> RegisteredSounds { get; set; }
         public List<AlarmItem> Alarms { get; set; }
         public string ThemeMode { get; set; }
+        public int WindowWidth { get; set; }
+        public int WindowHeight { get; set; }
+        public bool WindowMaximized { get; set; }
         public int Volume { get; set; }
         public bool UseFixedCardDuration { get; set; }
         public int CardSeconds { get; set; }
         public bool ContinueSoundAfterCard { get; set; }
         public string AlertScreen { get; set; }
+        public static readonly string[] AlertCorners = { "BottomRight", "BottomLeft", "TopRight", "TopLeft" };
+        public string AlertCorner { get; set; }
 
         public AppConfig()
         {
@@ -267,13 +258,18 @@ namespace ProcBell
             RegisteredSounds = new List<SoundItem>();
             Alarms = new List<AlarmItem>();
             ThemeMode = "System";
+            WindowWidth = 792;
+            WindowHeight = 520;
             Volume = DefaultVolume;
             CardSeconds = 10;
             AlertScreen = string.Empty;
+            AlertCorner = AlertCorners[0];
         }
 
         public void Normalize()
         {
+            if (WindowWidth < 664 || WindowWidth > 32767) WindowWidth = 792;
+            if (WindowHeight < 420 || WindowHeight > 32767) WindowHeight = 520;
             if (RegisteredApps == null) RegisteredApps = new List<string>();
             if (RegisteredSounds == null) RegisteredSounds = new List<SoundItem>();
             if (Alarms == null) Alarms = new List<AlarmItem>();
@@ -286,16 +282,12 @@ namespace ProcBell
             if (Volume > 100) Volume = 100;
             if (CardSeconds < 1 || CardSeconds > MaxCardSeconds) CardSeconds = 10;
             if (AlertScreen == null) AlertScreen = string.Empty;
+            if (Array.IndexOf(AlertCorners, AlertCorner) < 0) AlertCorner = AlertCorners[0];
 
             for (int i = 0; i < Alarms.Count; i++)
             {
                 Alarms[i].Normalize();
             }
-        }
-        public string GetCardSummary()
-        {
-            if (!UseFixedCardDuration) return "音源に合わせる";
-            return string.Format("{0}秒・{1}", CardSeconds, ContinueSoundAfterCard ? "音は継続" : "音も停止");
         }
 
         public void RelinkSound(SoundItem sound, string path)
@@ -791,11 +783,11 @@ namespace ProcBell
             menu.Items.Add(_pauseItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
+            BellWindow.StyleMenu(menu, 202);
             menu.Opening += delegate
             {
                 _pauseItem.Checked = _paused;
                 stopItem.Visible = AlertForm.HasActiveAlerts;
-                Theme.ApplyMenuTheme(menu);
             };
 
             _trayIcon = new NotifyIcon();
@@ -878,7 +870,7 @@ namespace ProcBell
                 return;
             }
 
-            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp, delegate { return _paused; });
+            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp, delegate { return _paused ? "一時停止中" : null; });
             _settingsForm.FormClosed += delegate
             {
                 SoundHelper.StopPreview();
@@ -1147,12 +1139,16 @@ namespace ProcBell
         private AudioPlayback _player;
         private readonly System.Windows.Forms.Timer _dismissTimer;
         private int _durationMs;
-        private readonly DateTime _startedAt;
+        private readonly Stopwatch _elapsed = new Stopwatch();
+        private readonly Rectangle _progress;
+        private ThemePalette _palette;
         private readonly string _timeText;
         private readonly string _titleText;
-        private readonly bool _missingSound;
+        private bool _missingSound;
         private readonly Screen _targetScreen;
+        private readonly string _corner;
         private bool _audioOnly;
+        private readonly bool _manual;
         private bool _hovered;
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1182,7 +1178,7 @@ namespace ProcBell
             }
         }
 
-        public AlertForm(AlarmItem alarm, Icon appIcon, AppConfig config) : base("ProcBell", 336, 88)
+        public AlertForm(AlarmItem alarm, Icon appIcon, AppConfig config, bool silent = false) : base("ProcBell", 336, 88)
         {
             Icon = appIcon;
             FormBorderStyle = FormBorderStyle.None;
@@ -1190,7 +1186,8 @@ namespace ProcBell
             StartPosition = FormStartPosition.Manual;
             TopMost = true;
             Cursor = Cursors.Hand;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
 
             _timeText = string.Format("{0:00}:{1:00}", alarm.Hour, alarm.Minute);
             _titleText = string.IsNullOrWhiteSpace(alarm.Label) ? "時間になりました" : alarm.Label;
@@ -1200,11 +1197,24 @@ namespace ProcBell
             int cardSeconds;
             bool continueSound;
             alarm.GetEffectiveCardSettings(config, out fixedDuration, out cardSeconds, out continueSound);
+            _manual = !silent && alarm.PlaybackMode == "Manual";
+            bool loop = _manual || (!silent && alarm.PlaybackMode == "Timed");
+            if (loop)
+            {
+                fixedDuration = true;
+                cardSeconds = alarm.CardSeconds;
+                continueSound = false;
+            }
             _durationMs = fixedDuration ? cardSeconds * 1000 : 10000;
-            _startedAt = DateTime.UtcNow;
             _targetScreen = ResolveScreen(config != null ? config.AlertScreen : null);
+            _corner = config != null ? config.AlertCorner : AppConfig.AlertCorners[0];
 
             ResumeLayout(true);
+            float scale = Height / 88f;
+            RoundCorners(this, UiDrawing.Px(12, scale));
+            int inset = UiDrawing.Px(16, scale);
+            _progress = new Rectangle(inset, Height - UiDrawing.Px(12, scale), Width - 2 * inset, UiDrawing.Px(4, scale));
+            _palette = Pal;
 
             ActiveAlerts.Add(this);
             RepositionAll();
@@ -1214,11 +1224,11 @@ namespace ProcBell
             MouseDown += delegate { Close(); };
 
             _dismissTimer = new System.Windows.Forms.Timer();
-            _dismissTimer.Interval = 50;
+            _dismissTimer.Interval = ProgressInterval();
             _dismissTimer.Tick += delegate
             {
-                double elapsed = (DateTime.UtcNow - _startedAt).TotalMilliseconds;
-                if (elapsed >= _durationMs)
+                long left = _durationMs - _elapsed.ElapsedMilliseconds;
+                if (left <= 0)
                 {
                     if (continueSound && _player != null)
                     {
@@ -1230,11 +1240,27 @@ namespace ProcBell
                     else Close();
                     return;
                 }
-                Invalidate();
+                if (left < _dismissTimer.Interval) _dismissTimer.Interval = (int)left;
+                Invalidate(_progress);
             };
-            _dismissTimer.Start();
+            if (!_manual)
+            {
+                _elapsed.Start();
+                _dismissTimer.Start();
+            }
 
+            if (silent) return;
             _missingSound = SoundHelper.IsMissing(alarm.SoundType, alarm.SoundValue);
+            if (loop)
+            {
+                try
+                {
+                    _player = AudioPlayback.PlayLoop(isPreset || _missingSound,
+                        _missingSound ? Chimes.Default : alarm.SoundValue, volumePercent, () => LoopFailed(volumePercent));
+                }
+                catch { LoopFailed(volumePercent); }
+                return;
+            }
             if (!isPreset && !_missingSound)
             {
                 try
@@ -1246,7 +1272,8 @@ namespace ProcBell
                         if (targetMs > _durationMs)
                         {
                             _durationMs = targetMs;
-                            Invalidate();
+                            _dismissTimer.Interval = ProgressInterval();
+                            Invalidate(_progress);
                         }
                     }, PlaybackEnded);
                     return;
@@ -1264,6 +1291,24 @@ namespace ProcBell
             {
                 SoundHelper.PlayPreset(alarm.SoundValue);
             }
+        }
+
+        private void LoopFailed(int volume)
+        {
+            PlaybackEnded();
+            _missingSound = true;
+            try
+            {
+                _player = AudioPlayback.PlayPreset(Chimes.Default, volume, loop: true);
+            }
+            catch { SoundHelper.PlayPreset(Chimes.Default); }
+            Invalidate();
+        }
+
+        private int ProgressInterval()
+        {
+            // A slow-moving bar needs at most one update per pixel.
+            return Math.Max(50, Math.Min(1000, _durationMs / _progress.Width));
         }
 
         private void PlaybackEnded()
@@ -1327,7 +1372,7 @@ namespace ProcBell
 
         private static void RepositionAll()
         {
-            Dictionary<string, int> nextBottom = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, int> offsets = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < ActiveAlerts.Count; i++)
             {
                 AlertForm f = ActiveAlerts[i];
@@ -1337,93 +1382,65 @@ namespace ProcBell
                 float scale = f.Height / 88f;
                 int margin = Math.Max(12, (int)Math.Round(16 * scale));
                 int gap = Math.Max(8, (int)Math.Round(10 * scale));
-                string key = screen.DeviceName ?? string.Empty;
-                int y;
-                if (!nextBottom.TryGetValue(key, out y))
-                {
-                    y = wa.Bottom - margin;
-                }
-                y -= f.Height;
-                int x = Math.Max(wa.Left, wa.Right - margin - f.Width);
+                string key = screen.DeviceName + "|" + f._corner;
+                int offset;
+                offsets.TryGetValue(key, out offset);
+                bool left = f._corner == "BottomLeft" || f._corner == "TopLeft";
+                bool top = f._corner == "TopLeft" || f._corner == "TopRight";
+                int x = left ? wa.Left + margin : Math.Max(wa.Left, wa.Right - margin - f.Width);
+                int y = top ? wa.Top + margin + offset : wa.Bottom - margin - offset - f.Height;
                 f.Location = new Point(x, y);
-                nextBottom[key] = y - gap;
+                offsets[key] = offset + f.Height + gap;
             }
+        }
+
+        protected override void OnSystemThemeChanged()
+        {
+            base.OnSystemThemeChanged();
+            Invalidate();
+        }
+
+        private Rectangle Scaled(int x, int y, int width, int height)
+        {
+            float scale = Height / 88f;
+            return new Rectangle(UiDrawing.Px(x, scale), UiDrawing.Px(y, scale),
+                UiDrawing.Px(width, scale), UiDrawing.Px(height, scale));
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            ThemePalette p = Pal;
             Graphics g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-
-            float sx = Width / 336f;
-            float sy = Height / 88f;
-
-            using (Brush bg = new SolidBrush(_hovered ? p.Surface : p.Bg))
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool progressOnly = _progress.Contains(e.ClipRectangle);
+            if (!progressOnly) _palette = Pal;
+            ThemePalette p = _palette;
+            using (Brush bg = new SolidBrush(_hovered ? p.SurfaceHover : p.CardBg))
+                g.FillRectangle(bg, e.ClipRectangle);
+            if (!progressOnly)
             {
-                g.FillRectangle(bg, 0, 0, Width, Height);
+                using (GraphicsPath path = RoundedBox(Width - 1, Height - 1, UiDrawing.Px(12, Height / 88f)))
+                using (Pen border = new Pen(p.Border)) g.DrawPath(border, path);
+                using (Brush badge = new SolidBrush(p.NavActiveBg)) g.FillEllipse(badge, Scaled(16, 18, 40, 40));
+                UiDrawing.Draw(g, Symbol.Clock, Scaled(24, 26, 24, 24), p.AccentText);
+                UiDrawing.Draw(g, Symbol.Close, Scaled(302, 16, 18, 18), _hovered ? p.Ink : p.Muted);
+                TextRenderer.DrawText(g, _timeText, AlertTimeFont, Scaled(68, 9, 82, 32), p.Ink, UiDrawing.LabelFlags);
+                TextRenderer.DrawText(g, _missingSound ? "音源を再生できません" : _manual ? "クリックで停止" : "クリックで閉じる",
+                    Small, Scaled(150, 13, 144, 24), _missingSound ? p.Warning : p.Muted,
+                    UiDrawing.LabelFlags | TextFormatFlags.Right);
+                TextRenderer.DrawText(g, _titleText, Body, Scaled(68, 41, 252, 24), p.Ink, UiDrawing.LabelFlags);
             }
 
-            // Left accent bar
-            using (Brush accent = new SolidBrush(p.Accent))
+            if (_manual) return;
+            double fraction = Math.Max(0, 1 - _elapsed.Elapsed.TotalMilliseconds / _durationMs);
+            float radius = (_progress.Height - 1) / 2f;
+            float left = _progress.Left + radius, right = _progress.Right - 1 - radius;
+            float y = _progress.Top + radius;
+            using (Pen bar = new Pen(p.Border, _progress.Height - 1))
             {
-                g.FillRectangle(accent, 0, 0, (int)(4 * sx), Height);
-            }
-
-            // Clock badge icon
-            System.Drawing.Drawing2D.GraphicsState state = g.Save();
-            g.ScaleTransform(sx, sy);
-            using (Brush circle = new SolidBrush(p.AccentSoft))
-            using (Brush dot = new SolidBrush(p.Dot))
-            using (Pen hand = new Pen(p.IsDark ? p.AccentText : p.Accent, 2.4f))
-            {
-                hand.StartCap = hand.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                g.FillEllipse(circle, 16, 20, 44, 44);
-                g.DrawArc(hand, 23, 27, 30, 30, -55, 290);
-                g.DrawLines(hand, new[] { new PointF(38, 33), new PointF(38, 42), new PointF(44.5f, 45.5f) });
-                g.FillEllipse(dot, 35.5f, 23.5f, 5, 5);
-            }
-
-            // Close mark (top-right)
-            using (Pen xPen = new Pen(_hovered ? p.Ink : p.Muted, 1.5f))
-            {
-                xPen.StartCap = xPen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                g.DrawLine(xPen, 314, 14, 322, 22);
-                g.DrawLine(xPen, 322, 14, 314, 22);
-            }
-            g.Restore(state);
-
-            // Text
-            TextRenderer.DrawText(g, _timeText, AlertTimeFont,
-                new Rectangle((int)(72 * sx), (int)(12 * sy), (int)(92 * sx), (int)(34 * sy)),
-                p.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-
-            TextRenderer.DrawText(g, _missingSound ? "音源が見つかりません" : "クリックで閉じる", Small,
-                new Rectangle((int)(164 * sx), (int)(16 * sy), (int)(142 * sx), (int)(26 * sy)),
-                _missingSound ? p.Warning : p.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.NoPrefix);
-
-            TextRenderer.DrawText(g, _titleText, Body,
-                new Rectangle((int)(72 * sx), (int)(46 * sy), (int)(246 * sx), (int)(28 * sy)),
-                p.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-
-            // Remaining time bar along bottom
-            double elapsed = (DateTime.UtcNow - _startedAt).TotalMilliseconds;
-            double remain = Math.Max(0.0, 1.0 - elapsed / _durationMs);
-            int barH = Math.Max(2, (int)(3 * sy));
-            int barX = (int)(4 * sx);
-            int barW = (int)((Width - barX) * remain);
-            if (barW > 0)
-            {
-                using (Brush bar = new SolidBrush(p.Accent))
-                {
-                    g.FillRectangle(bar, barX, Height - barH, barW, barH);
-                }
-            }
-
-            // Subtle outer border
-            using (Pen border = new Pen(p.Border, 1))
-            {
-                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                bar.StartCap = bar.EndCap = LineCap.Round;
+                g.DrawLine(bar, left, y, right, y);
+                bar.Color = p.IsDark ? p.AccentText : p.Accent;
+                g.DrawLine(bar, left, y, left + (right - left) * (float)fraction, y);
             }
         }
 
