@@ -729,22 +729,20 @@ namespace ProcBell
         private readonly Icon _appIcon;
         private readonly NotifyIcon _trayIcon;
         private readonly System.Windows.Forms.Timer _checkTimer;
-        private readonly Dictionary<string, string> _lastTriggered;
+        private readonly HashSet<string> _lastTriggered = new HashSet<string>();
         private readonly EventWaitHandle _showEvent;
         private readonly RegisteredWaitHandle _showWaitHandle;
         private readonly Control _marshalControl;
-        private readonly ToolStripMenuItem _pauseItem;
-        private string _lastMinuteKey;
+        private long _lastMinute = -1;
         private SettingsForm _settingsForm;
         private bool _isExiting;
-        private bool _paused;
+        // null: monitoring, MaxValue: manual resume, otherwise a UTC deadline.
+        private DateTime? _pauseUntil;
 
         public TrayAppContext(bool silent)
         {
             _config = ConfigStore.Load();
             Theme.Mode = _config.ThemeMode;
-            _lastTriggered = new Dictionary<string, string>();
-            _lastMinuteKey = string.Empty;
             _appIcon = LoadAppIcon();
 
             _marshalControl = new Control();
@@ -765,13 +763,18 @@ namespace ProcBell
                 }
             }, null, -1, false);
 
-            ContextMenuStrip menu = new ContextMenuStrip { Font = BellWindow.Body };
+            var menu = new TrayMenu { Font = BellWindow.Body };
             ToolStripMenuItem openItem = new ToolStripMenuItem("設定を開く");
             openItem.Font = BellWindow.BodyBold;
             openItem.Click += delegate { OpenSettings(); };
 
-            _pauseItem = new ToolStripMenuItem("一時停止");
-            _pauseItem.Click += delegate { TogglePause(); };
+            var pauseItem = new ToolStripMenuItem("一時停止");
+            pauseItem.DropDownItems.Add("30分", null, delegate { SetPause(DateTime.UtcNow.AddMinutes(30)); });
+            pauseItem.DropDownItems.Add("1時間", null, delegate { SetPause(DateTime.UtcNow.AddHours(1)); });
+            pauseItem.DropDownItems.Add("今日いっぱい", null, delegate { SetPause(DateTime.Today.AddDays(1).ToUniversalTime()); });
+            pauseItem.DropDownItems.Add("手動で再開するまで", null, delegate { SetPause(DateTime.MaxValue); });
+            var resumeItem = new ToolStripMenuItem("今すぐ再開");
+            resumeItem.Click += delegate { SetPause(null); };
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("終了");
             exitItem.Click += delegate { ExitApp(); };
@@ -780,13 +783,21 @@ namespace ProcBell
             ToolStripMenuItem stopItem = new ToolStripMenuItem("アラームを停止");
             stopItem.Click += delegate { AlertForm.CloseAll(); };
             menu.Items.Add(stopItem);
-            menu.Items.Add(_pauseItem);
+            menu.Items.Add(resumeItem);
+            menu.Items.Add(pauseItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
+            openItem.Tag = Symbol.Settings;
+            stopItem.Tag = Symbol.Stop;
+            resumeItem.Tag = Symbol.Play;
+            pauseItem.Tag = Symbol.Pause;
+            exitItem.Tag = Symbol.Power;
+            menu.AttachSubmenu(pauseItem);
             BellWindow.StyleMenu(menu, 202);
             menu.Opening += delegate
             {
-                _pauseItem.Checked = _paused;
+                resumeItem.Visible = _pauseUntil.HasValue;
+                pauseItem.Text = _pauseUntil.HasValue ? "停止期間を変更" : "一時停止";
                 stopItem.Visible = AlertForm.HasActiveAlerts;
             };
 
@@ -798,9 +809,10 @@ namespace ProcBell
             UpdateTrayTooltip();
 
             _checkTimer = new System.Windows.Forms.Timer();
-            _checkTimer.Interval = 1000;
             _checkTimer.Tick += OnCheckTick;
-            _checkTimer.Start();
+            SystemEvents.TimeChanged += OnClockChanged;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            RefreshSchedule();
 
             if (!silent)
             {
@@ -825,10 +837,17 @@ namespace ProcBell
             return (Icon)SystemIcons.Application.Clone();
         }
 
-        private void TogglePause()
+        private string PauseStatus()
         {
-            _paused = !_paused;
-            _pauseItem.Checked = _paused;
+            if (!_pauseUntil.HasValue) return null;
+            if (_pauseUntil == DateTime.MaxValue) return "一時停止中";
+            return _pauseUntil.Value.ToLocalTime().ToString("HH:mm") + " まで停止中";
+        }
+
+        private void SetPause(DateTime? until)
+        {
+            _pauseUntil = until;
+            RefreshSchedule();
             UpdateTrayTooltip();
             if (_settingsForm != null && !_settingsForm.IsDisposed)
             {
@@ -839,9 +858,9 @@ namespace ProcBell
         private void UpdateTrayTooltip()
         {
             string text;
-            if (_paused)
+            if (_pauseUntil.HasValue)
             {
-                text = "ProcBell（一時停止中）";
+                text = "ProcBell（" + PauseStatus() + "）";
             }
             else
             {
@@ -870,7 +889,7 @@ namespace ProcBell
                 return;
             }
 
-            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp, delegate { return _paused ? "一時停止中" : null; });
+            _settingsForm = new SettingsForm(_config, _appIcon, OnConfigUpdated, ExitApp, PauseStatus);
             _settingsForm.FormClosed += delegate
             {
                 SoundHelper.StopPreview();
@@ -889,25 +908,70 @@ namespace ProcBell
             Theme.Mode = _config.ThemeMode;
             ConfigStore.Save(_config);
             UpdateTrayTooltip();
+            RefreshSchedule();
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume) OnClockChanged(sender, e);
+        }
+
+        private void OnClockChanged(object sender, EventArgs e)
+        {
+            if (_isExiting) return;
+            try { _marshalControl.BeginInvoke((Action)RefreshSchedule); }
+            catch (InvalidOperationException) { } // Window already destroyed during shutdown.
+        }
+
+        private void RefreshSchedule()
+        {
+            if (_isExiting) return;
+            if (_pauseUntil == DateTime.MaxValue)
+            {
+                _checkTimer.Stop();
+                return;
+            }
+            if (_pauseUntil.HasValue)
+            {
+                double remaining = (_pauseUntil.Value - DateTime.UtcNow).TotalMilliseconds;
+                if (remaining <= 0)
+                {
+                    SetPause(null);
+                    return;
+                }
+                _checkTimer.Interval = (int)Math.Min(int.MaxValue, Math.Ceiling(remaining));
+                _checkTimer.Start();
+                return;
+            }
+            if (_config.RegisteredApps.Count == 0 || !_config.Alarms.Any(a => a.Enabled))
+            {
+                _checkTimer.Stop();
+                return;
+            }
+            // Recheck the current minute after startup, edits, resume or a clock change.
+            _checkTimer.Interval = 100;
+            _checkTimer.Start();
         }
 
         private void OnCheckTick(object sender, EventArgs e)
         {
-            if (_paused || _config.Alarms.Count == 0 || _config.RegisteredApps.Count == 0)
+            if (_isExiting || !_checkTimer.Enabled) return;
+            if (_pauseUntil.HasValue)
             {
+                RefreshSchedule();
                 return;
             }
-
             DateTime now = DateTime.Now;
-            string minuteKey = now.ToString("yyyyMMddHHmm");
-            if (!string.Equals(_lastMinuteKey, minuteKey, StringComparison.Ordinal))
+            long minute = now.Ticks / TimeSpan.TicksPerMinute;
+            if (_lastMinute != minute)
             {
-                _lastMinuteKey = minuteKey;
+                _lastMinute = minute;
                 _lastTriggered.Clear();
             }
 
             int dayIndex = (int)now.DayOfWeek;
-            List<AlarmItem> candidates = null;
+            HashSet<string> running = null;
+            bool pending = false;
 
             for (int i = 0; i < _config.Alarms.Count; i++)
             {
@@ -915,25 +979,22 @@ namespace ProcBell
                 if (!alarm.Enabled) continue;
                 if (alarm.Hour != now.Hour || alarm.Minute != now.Minute) continue;
                 if (alarm.Days == null || alarm.Days.Length != 7 || !alarm.Days[dayIndex]) continue;
-                if (_lastTriggered.ContainsKey(alarm.Id)) continue;
-
-                if (candidates == null) candidates = new List<AlarmItem>();
-                candidates.Add(alarm);
-            }
-
-            // No alarm matches current minute -> zero process polling
-            if (candidates == null) return;
-
-            HashSet<string> running = NativeMethods.GetRunningProcessNames();
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                AlarmItem alarm = candidates[i];
-                if (alarm.IsTargetRunning(_config.RegisteredApps, running))
+                if (_lastTriggered.Contains(alarm.Id)) continue;
+                if (running == null) running = NativeMethods.GetRunningProcessNames();
+                if (!alarm.IsTargetRunning(_config.RegisteredApps, running))
                 {
-                    _lastTriggered[alarm.Id] = minuteKey;
-                    TriggerAlarm(alarm);
+                    pending = true;
+                    continue;
                 }
+                _lastTriggered.Add(alarm.Id);
+                TriggerAlarm(alarm);
             }
+
+            // Only poll each second while waiting for an app in a matching minute.
+            // Include time spent preparing audio so a slow file cannot skip a minute.
+            long remaining = (minute + 1) * TimeSpan.TicksPerMinute - DateTime.Now.Ticks;
+            int delay = (int)Math.Min(60000, Math.Max(1, Math.Ceiling(remaining / (double)TimeSpan.TicksPerMillisecond)));
+            _checkTimer.Interval = pending ? Math.Min(1000, delay) : delay;
         }
 
         private void TriggerAlarm(AlarmItem alarm)
@@ -942,7 +1003,7 @@ namespace ProcBell
             AlertForm alert = new AlertForm(alarm, _appIcon, _config);
             alert.FormClosed += delegate
             {
-                NativeMethods.TrimMemory();
+                if (!_isExiting && _settingsForm == null && !AlertForm.HasActiveAlerts) NativeMethods.TrimMemory();
             };
             alert.Show();
         }
@@ -950,6 +1011,8 @@ namespace ProcBell
         private void ExitApp()
         {
             _isExiting = true;
+            SystemEvents.TimeChanged -= OnClockChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SoundHelper.StopPreview();
             AlertForm.CloseAll();
             _checkTimer.Stop();
@@ -969,6 +1032,7 @@ namespace ProcBell
             }
 
             _trayIcon.Visible = false;
+            _trayIcon.ContextMenuStrip.Dispose();
             _trayIcon.Dispose();
             if (_appIcon != null)
             {
