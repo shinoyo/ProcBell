@@ -933,12 +933,12 @@ namespace ProcBell
             Caption(list, "音源", 2, 124, 200, 26, SubHeading);
 
             int rowY = 156;
-            for (int i = 0; i < Chimes.Keys.Length; i++)
+            for (int i = 0; i < Chimes.Presets.Length; i++)
             {
-                string key = Chimes.Keys[i];
+                string key = Chimes.Presets[i].Key;
                 Panel row = new Panel { Bounds = new Rectangle(2, rowY, 518, 62), BackColor = p.Bg };
                 row.Controls.Add(new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = p.Border });
-                Caption(row, Chimes.Names[i], 4, 11, 132, 40, BodyBold, p.AccentText);
+                Caption(row, Chimes.Presets[i].Name, 4, 11, 132, 40, BodyBold, p.AccentText);
                 PreviewButton(row, 424, 13, 94, done => SoundHelper.TestSound("Preset", key, _config.Volume, done));
                 list.Controls.Add(row);
                 rowY += 62;
@@ -1792,7 +1792,7 @@ namespace ProcBell
             Caption(this, "サウンド", 26, 290, 90, 34);
             ComboBox sound = ThemedComboBox(this, 120, 290, 342);
             bool preset = string.Equals(alarm.SoundType, "Preset", StringComparison.OrdinalIgnoreCase);
-            foreach (string key in Chimes.Keys) sound.Items.Add(new SoundItem(Chimes.Names[sound.Items.Count], key));
+            foreach (var chime in Chimes.Presets) sound.Items.Add(new SoundItem(chime.Name, chime.Key));
             int wavStart = sound.Items.Count;
             foreach (SoundItem item in config.RegisteredSounds) sound.Items.Add(item);
             sound.SelectedIndex = 0;

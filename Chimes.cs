@@ -11,6 +11,7 @@ namespace ProcBell
         private static SoundPlayer _currentSound;
         private SoundPlayer _soundPlayer;
         private MediaPlayer _mediaPlayer;
+        private string _temporaryWave;
         private System.Windows.Forms.Timer _endTimer;
 
         private AudioPlayback(SoundPlayer player, TimeSpan duration, Action onEnded)
@@ -38,12 +39,56 @@ namespace ProcBell
             _mediaPlayer = player;
         }
 
-        public static AudioPlayback PlayPreset(string key, int volumePercent, Action onEnded = null)
+        // Each loop needs its own player: SoundPlayer shares one channel with previews.
+        public static AudioPlayback PlayLoop(bool preset, string source, int volume, Action failed)
+        {
+            var player = new MediaPlayer();
+            var playback = new AudioPlayback(player);
+            try
+            {
+                if (preset)
+                {
+                    // MediaPlayer needs a URI. Generate the wave once per alarm.
+                    string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".wav");
+                    using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                    using (var sound = Chimes.Create(source))
+                    {
+                        playback._temporaryWave = path;
+                        sound.Stream.CopyTo(file);
+                    }
+                    source = path;
+                }
+                player.Volume = Chimes.GainFromPercent(volume);
+                player.MediaFailed += delegate { if (playback._mediaPlayer != null) failed(); };
+                player.MediaEnded += delegate
+                {
+                    if (playback._mediaPlayer == null) return;
+                    if (!player.NaturalDuration.HasTimeSpan || player.NaturalDuration.TimeSpan <= TimeSpan.Zero)
+                    {
+                        failed();
+                        return;
+                    }
+                    player.Position = TimeSpan.Zero;
+                    player.Play();
+                };
+                player.Open(new Uri(Path.GetFullPath(source)));
+                player.Play();
+                return playback;
+            }
+            catch
+            {
+                playback.Dispose();
+                throw;
+            }
+        }
+
+        public static AudioPlayback PlayPreset(string key, int volumePercent, Action onEnded = null, bool loop = false)
         {
             SoundPlayer player = Chimes.Create(key, volumePercent);
             try
             {
-                player.Play();
+                if (loop) player.PlayLooping();
+                else player.Play();
                 return new AudioPlayback(player, TimeSpan.FromSeconds(Chimes.PresetSeconds), onEnded);
             }
             catch
@@ -149,6 +194,13 @@ namespace ProcBell
                 }
                 _mediaPlayer = null;
             }
+            if (_temporaryWave != null)
+            {
+                try { File.Delete(_temporaryWave); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                _temporaryWave = null;
+            }
         }
     }
 
@@ -156,15 +208,40 @@ namespace ProcBell
     {
         public const string Default = "Default";
         public const int PresetSeconds = 3;
-        public static readonly string[] Keys = { Default };
-        public static readonly string[] Names = { "デフォルト" };
+        internal sealed class Preset
+        {
+            public readonly string Key, Name;
+            public readonly int[] Notes;
+            public readonly double Step, Decay, Ratio, Mix;
 
-        // MIDI notes, seconds between strikes, decay, overtone ratio and strength.
-        private static readonly int[] Notes = { 65, 69, 72, 69, 77 };
-        private const double Step = .19;
-        private const double Decay = 9.0;
-        private const double Ratio = 4.02;
-        private const double Mix = .43;
+            public Preset(string key, string name, int[] notes, double step, double decay, double ratio, double mix)
+            {
+                Key = key;
+                Name = name;
+                Notes = notes;
+                Step = step;
+                Decay = decay;
+                Ratio = ratio;
+                Mix = mix;
+            }
+        }
+
+        // MIDI notes (0 = rest), seconds between strikes, decay, overtone ratio and strength.
+        public static readonly Preset[] Presets = {
+            new Preset(Default, "デフォルト", new[] { 65, 69, 72, 69, 77 }, .19, 9.0, 4.02, .43),
+            new Preset("DigitalAlarm", "デフォルト2", new[] {
+                79, 79, 79, 79, 0, 0, 79, 79, 79, 79
+            }, .16, 1.5, 3.0, .22),
+            new Preset("SoftSynth", "デフォルト3", new[] { 60, 67, 72 }, .16, 6.0, 2.0, .09)
+        };
+
+        public static Preset Find(string key)
+        {
+            if (string.Equals(key, "GlassBell", StringComparison.OrdinalIgnoreCase)) key = "DigitalAlarm";
+            foreach (Preset preset in Presets)
+                if (string.Equals(preset.Key, key, StringComparison.OrdinalIgnoreCase)) return preset;
+            return Presets[0];
+        }
 
         public static double GainFromPercent(int volumePercent)
         {
@@ -176,31 +253,16 @@ namespace ProcBell
 
         public static SoundPlayer Create(string key, int volumePercent = 100)
         {
+            Preset preset = Find(key);
             double gain = GainFromPercent(volumePercent);
             const int rate = 24000;
-            double[] samples = new double[rate * PresetSeconds];
-            if (gain > 0.0)
-            {
-                for (int n = 0; n < Notes.Length; n++)
-                {
-                    double pitch = 440 * Math.Pow(2, (Notes[n] - 69) / 12.0);
-                    int start = (int)(n * Step * rate);
-                    for (int i = start; i < samples.Length; i++)
-                    {
-                        double t = (i - start) / (double)rate;
-                        double envelope = Math.Min(1, t / .008) * Math.Exp(-Decay * t);
-                        double phase = 2 * Math.PI * pitch * t;
-                        samples[i] += envelope * (Math.Sin(phase)
-                            + Mix * Math.Exp(-5 * t) * Math.Sin(phase * Ratio));
-                    }
-                }
-            }
-
-            MemoryStream stream = new MemoryStream();
+            const int count = rate * PresetSeconds;
+            const int dataBytes = count * 2;
+            MemoryStream stream = new MemoryStream(44 + dataBytes);
             using (BinaryWriter writer = new BinaryWriter(stream, System.Text.Encoding.ASCII, true))
             {
                 writer.Write(0x46464952); // RIFF
-                writer.Write(36 + samples.Length * 2);
+                writer.Write(36 + dataBytes);
                 writer.Write(0x45564157); // WAVE
                 writer.Write(0x20746d66); // fmt
                 writer.Write(16);
@@ -211,11 +273,37 @@ namespace ProcBell
                 writer.Write((short)2);
                 writer.Write((short)16);
                 writer.Write(0x61746164); // data
-                writer.Write(samples.Length * 2);
-                for (int i = 0; i < samples.Length; i++)
+                writer.Write(dataBytes);
+                // Mix in small blocks rather than allocating a full double-precision track.
+                double[] block = new double[2048];
+                for (int offset = 0; offset < count; offset += block.Length)
                 {
-                    double fade = Math.Min(1, (samples.Length - 1 - i) / (.2 * rate));
-                    writer.Write((short)(22000 * gain * fade * Math.Tanh(samples[i])));
+                    int length = Math.Min(block.Length, count - offset);
+                    Array.Clear(block, 0, length);
+                    for (int n = 0; gain > 0 && n < preset.Notes.Length; n++)
+                    {
+                        if (preset.Notes[n] == 0) continue;
+                        int start = (int)(n * preset.Step * rate);
+                        int end = preset.Key == "DigitalAlarm" ? Math.Min(count, start + rate / 10) : count;
+                        if (start >= offset + length) break;
+                        if (end <= offset) continue;
+                        double pitch = 440 * Math.Pow(2, (preset.Notes[n] - 69) / 12.0);
+                        int limit = Math.Min(end, offset + length);
+                        for (int i = Math.Max(offset, start); i < limit; i++)
+                        {
+                            double t = (i - start) / (double)rate;
+                            double envelope = Math.Min(1, t / .008) * Math.Exp(-preset.Decay * t);
+                            envelope *= Math.Min(1, (end - i) / (.008 * rate));
+                            double phase = 2 * Math.PI * pitch * t;
+                            block[i - offset] += envelope * (Math.Sin(phase)
+                                + preset.Mix * Math.Exp(-5 * t) * Math.Sin(phase * preset.Ratio));
+                        }
+                    }
+                    for (int i = 0; i < length; i++)
+                    {
+                        double fade = Math.Min(1, (count - 1 - offset - i) / (.2 * rate));
+                        writer.Write((short)(22000 * gain * fade * Math.Tanh(block[i])));
+                    }
                 }
             }
             stream.Position = 0;
@@ -286,19 +374,18 @@ namespace ProcBell
             }
 
             byte[] raw = File.ReadAllBytes(filePath);
-            byte[] scaled = TryScalePcmWav(raw, GainFromPercent(clamped));
-            if (scaled != null)
+            if (TryScalePcmWavInPlace(raw, GainFromPercent(clamped)))
             {
-                return new SoundPlayer(new MemoryStream(scaled));
+                return new SoundPlayer(new MemoryStream(raw, false));
             }
             return new SoundPlayer(filePath);
         }
 
-        private static byte[] TryScalePcmWav(byte[] wav, double gain)
+        private static bool TryScalePcmWavInPlace(byte[] wav, double gain)
         {
-            if (wav == null || wav.Length < 44) return null;
+            if (wav == null || wav.Length < 44) return false;
             if (BitConverter.ToInt32(wav, 0) != 0x46464952 || BitConverter.ToInt32(wav, 8) != 0x45564157)
-                return null;
+                return false;
 
             short audioFormat = 0;
             short bitsPerSample = 0;
@@ -311,7 +398,7 @@ namespace ProcBell
                 int id = BitConverter.ToInt32(wav, pos);
                 int size = BitConverter.ToInt32(wav, pos + 4);
                 pos += 8;
-                if (size < 0 || pos + size > wav.Length) break;
+                if (size < 0 || size > wav.Length - pos) break;
 
                 if (id == 0x20746d66 && size >= 16) // fmt
                 {
@@ -327,34 +414,33 @@ namespace ProcBell
             }
 
             if (audioFormat != 1 || dataOffset < 0 || (bitsPerSample != 16 && bitsPerSample != 8))
-                return null;
+                return false;
 
-            byte[] copy = (byte[])wav.Clone();
             int end = dataOffset + dataSize;
             if (bitsPerSample == 16)
             {
                 for (int i = dataOffset; i + 1 < end; i += 2)
                 {
-                    short s = BitConverter.ToInt16(copy, i);
+                    short s = BitConverter.ToInt16(wav, i);
                     int v = (int)Math.Round(s * gain);
                     if (v > short.MaxValue) v = short.MaxValue;
                     else if (v < short.MinValue) v = short.MinValue;
-                    copy[i] = (byte)(v & 0xFF);
-                    copy[i + 1] = (byte)((v >> 8) & 0xFF);
+                    wav[i] = (byte)(v & 0xFF);
+                    wav[i + 1] = (byte)((v >> 8) & 0xFF);
                 }
             }
             else
             {
                 for (int i = dataOffset; i < end; i++)
                 {
-                    int centered = copy[i] - 128;
+                    int centered = wav[i] - 128;
                     int v = 128 + (int)Math.Round(centered * gain);
                     if (v > 255) v = 255;
                     else if (v < 0) v = 0;
-                    copy[i] = (byte)v;
+                    wav[i] = (byte)v;
                 }
             }
-            return copy;
+            return true;
         }
     }
 }

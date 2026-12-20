@@ -374,6 +374,7 @@ namespace ProcBell
         public string SoundValue { get; set; }
         public int Volume { get; set; }
         public string CardMode { get; set; }
+        public string PlaybackMode { get; set; }
         public int CardSeconds { get; set; }
         public bool ContinueSoundAfterCard { get; set; }
         public bool Enabled { get; set; }
@@ -390,8 +391,17 @@ namespace ProcBell
             SoundValue = Chimes.Default;
             Volume = -1;
             CardMode = "Default";
+            PlaybackMode = "Once";
             CardSeconds = 10;
             Enabled = true;
+        }
+
+        public AlarmItem Duplicate()
+        {
+            AlarmItem copy = (AlarmItem)MemberwiseClone();
+            copy.Id = Guid.NewGuid().ToString("N");
+            copy.Days = (bool[])Days.Clone();
+            return copy;
         }
 
         public void Normalize()
@@ -405,13 +415,12 @@ namespace ProcBell
                 Days = new bool[] { true, true, true, true, true, true, true };
             }
             if (string.IsNullOrEmpty(TargetApp)) TargetApp = "ALL";
-            if (string.IsNullOrEmpty(SoundType)) SoundType = "Preset";
-            if (string.Equals(SoundType, "Preset", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(SoundValue))
-            {
-                SoundValue = Chimes.Default;
-            }
+            if (string.IsNullOrEmpty(SoundType) || string.IsNullOrEmpty(SoundValue)) SoundType = "Preset";
+            if (string.Equals(SoundType, "Preset", StringComparison.OrdinalIgnoreCase))
+                SoundValue = Chimes.Find(SoundValue).Key;
             if (Volume < -1) Volume = -1;
             if (Volume > 100) Volume = 100;
+            if (PlaybackMode != "Timed" && PlaybackMode != "Manual") PlaybackMode = "Once";
             if (!string.Equals(CardMode, "Auto", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(CardMode, "Fixed", StringComparison.OrdinalIgnoreCase))
             {
@@ -595,7 +604,7 @@ namespace ProcBell
 
         public static string GetPresetDisplayName(string preset)
         {
-            return Chimes.Names[0];
+            return Chimes.Find(preset).Name;
         }
 
         public static void PlayPreset(string name)
@@ -1249,7 +1258,7 @@ namespace ProcBell
 
             try
             {
-                _player = AudioPlayback.PlayPreset(Chimes.Default, volumePercent, PlaybackEnded);
+                _player = AudioPlayback.PlayPreset(isPreset ? alarm.SoundValue : Chimes.Default, volumePercent, PlaybackEnded);
             }
             catch
             {
