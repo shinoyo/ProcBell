@@ -18,7 +18,7 @@ echo Building ProcBell.exe...
 "%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /platform:anycpu %ICON_OPT% ^
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xml.dll ^
   /r:"%FW_DIR%\WPF\WindowsBase.dll" /r:"%FW_DIR%\WPF\PresentationCore.dll" ^
-  /out:ProcBell.exe Program.cs Chimes.cs Interface.cs
+  /out:ProcBell.exe Program.cs Chimes.cs Interface.cs Drawing.cs
 
 if errorlevel 1 (
     echo [ERROR] Build failed.
